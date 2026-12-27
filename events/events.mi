@@ -1,0 +1,30 @@
+-- events: DOM events as messages to the program (--target web)
+--
+--   events = import "events/events.mi"
+--   <button data-on-click="inc">+</button>      -- (html: on "click" "inc")
+--   ... world.page.recv / page.serve / loom: (kind = "event"; data = (type =
+--       "click"; name = "inc"; id; value; key; form))
+--
+-- An element with data-on-EVENT="name" sends its EVENTs (click, dblclick,
+-- input, change, submit, keydown, keyup, focusin, focusout) with that
+-- name, wherever on the page it is and whenever it was put there. listen
+-- adds others: any event, on elements a CSS selector matches, or on the
+-- window or the document (resize, global keys):
+--
+--   _ = events.listen world (target = "window"; event = "resize"; name = "resized")
+--   _ = events.listen world (target = "document"; event = "keydown"; name = "key")
+--
+-- data: type, the event's; name; id, the element's (or ""); value, an
+-- input's (a checkbox's "true" or "false"); key, a key event's; form, on
+-- a submit, the form's fields as a record (the page is not reloaded).
+
+_page = import' "events.h" (())
+
+-- | Whether a page message is an event (kind "event")
+isEvent msg = msg.kind == "event"
+
+-- | Send EVENT on target (a CSS selector, "window" or "document") as name
+listen world spec = world.page.send (kind = "events.listen"; data = (target = spec.target; event = spec.event; name = spec.name))
+
+-- | Stop what listen started
+unlisten world spec = world.page.send (kind = "events.unlisten"; data = (target = spec.target; event = spec.event; name = spec.name))

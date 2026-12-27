@@ -1,0 +1,31 @@
+-- A to-do list: milang compile --target web todo.mi -o todo.html
+-- The view is morphed (idiomorph), so the input keeps its focus and text
+-- as the list changes under it.
+loom = import "../loom.mi"
+_events = import "../../events/events.mi"
+idiomorph = import "../../idiomorph/idiomorph.mi"
+{html} = import "../../deps.mi"
+{el; text; attr; on; render} = html
+
+Model = {Model items draft}
+
+update model msg = msg.data.type ->
+  "input" = loom.pure (model <- (draft = msg.data.value))
+  "submit" = loom.pure (if (model.draft == "") model (Model (concat model.items [model.draft]) ""))
+  "click" = loom.pure (model <- (items = _without model.items (default 0 (toInt msg.data.id))))
+  _ = loom.pure model
+
+_without xs i = _drop xs i 0
+_drop xs i n = xs -> [] = []; [x, ...rest] = if (n == i) rest (concat [x] (_drop rest i (n + 1)))
+
+_items xs i = xs -> [] = []; [x, ...rest] = concat [_item i x] (_items rest (i + 1))
+_item i s = el "li" [] [text (s + " "), el "button" [attr "id" (toString i), on "click" "done"] [text "done"]]
+
+view model = render (el "div" [] [
+  el "form" [on "submit" "add"] [
+    el "input" [attr "id" "draft", attr "name" "draft", attr "value" model.draft, on "input" "typing", attr "placeholder" "something to do"] [],
+    el "button" [] [text "add"]],
+  el "ul" [] (_items model.items 0),
+  el "p" [] [text (toString (len model.items) + " to do")]])
+
+main world = loom.run world (init = loom.pure (Model [] ""); update = update; view = view; render = idiomorph.morph)

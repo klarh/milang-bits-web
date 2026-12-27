@@ -1,0 +1,4 @@
+-- Dependencies from milang-bits. (html is not in a bits release yet: a
+-- checkout of milang-bits next to this one, until it is; then
+-- html = import' "github:klarh/milang-bits/html@vX.Y.Z" (sha256 = "..."))
+html = import "../milang-bits/html/html.mi"

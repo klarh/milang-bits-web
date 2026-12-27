@@ -1,0 +1,27 @@
+-- Loading while the page goes on: milang compile --target web --threads async fetch.mi -o fetch.html
+-- (serve the directory over HTTP, with a data.json next to the page)
+loom = import "../loom.mi"
+_events = import "../../events/events.mi"
+{html} = import "../../deps.mi"
+{el; text; on; render} = html
+
+Model = {Model clicks status}
+
+-- (an effect: the fetch, its answer the message)
+load w = (w.fetch (url = "data.json")) ->
+  Ok {value} = Just (val = (loaded = value.body))
+  Err {msg} = Just (val = (loaded = "failed: " + msg))
+
+update model msg = if (has msg "loaded") (loom.pure (model <- (status = msg.loaded))) (msg.data.name ->
+  "load" = loom.withEffects (model <- (status = "loading...")) [load]
+  "click" = loom.pure (model <- (clicks = model.clicks + 1))
+  _ = loom.pure model)
+
+has r name = (getField r name) -> Just = True; Nothing = False
+
+view model = render (el "div" [] [
+  el "button" [on "click" "load"] [text "load"],
+  el "button" [on "click" "click"] [text ("clicked " + toString model.clicks)],
+  el "pre" [] [text model.status]])
+
+main world = loom.runTasks world (init = loom.pure (Model 0 ""); update = update; view = view)

@@ -1,0 +1,12 @@
+-- events.listen: keys on the document, and a selector's events
+events = import "../../events/events.mi"
+
+step world n msg =
+  _ = world.page.set (id = "log"; html = msg.data.name + ":" + msg.data.type + ":" + msg.data.key + ":" + msg.data.value)
+  n + 1
+
+main world =
+  _ = events.listen world (target = "document"; event = "keydown"; name = "key")
+  _ = events.listen world (target = ".pick"; event = "mouseover"; name = "over")
+  _ = world.page.set (id = "app"; html = "<span class=\"pick\" id=\"p\">here</span> <input id=\"box\" data-on-change=\"changed\">")
+  world.page.serve (state = 0; step = step)

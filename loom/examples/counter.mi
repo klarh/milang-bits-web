@@ -1,0 +1,18 @@
+-- A counter: milang compile --target web counter.mi -o counter.html
+-- (serve the directory over HTTP and open counter.html)
+loom = import "../loom.mi"
+_events = import "../../events/events.mi"
+{html} = import "../../deps.mi"
+{el; text; on; render} = html
+
+update model msg = msg.data.name ->
+  "inc" = loom.pure (model + 1)
+  "dec" = loom.pure (model - 1)
+  _ = loom.pure model
+
+view model = render (el "div" [] [
+  el "button" [on "click" "dec"] [text "-"],
+  el "span" [] [text (" " + toString model + " ")],
+  el "button" [on "click" "inc"] [text "+"]])
+
+main world = loom.run world (init = loom.pure 0; update = update; view = view)
