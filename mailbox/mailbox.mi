@@ -1,0 +1,53 @@
+-- mailbox: one place for everything a page program waits on (--target web,
+-- --threads async or workers)
+--
+--   mailbox = import "mailbox/mailbox.mi"
+--   main world =
+--     mb = mailbox.open world             -- the page's messages come in here
+--     _ = mailbox.every mb 1.0 (tick = 1)  -- and these, each second
+--     _ = mailbox.spawn mb load           -- and load's message, when it is done
+--     loop mb 0
+--   loop mb n = (mailbox.next mb) -> ...  -- whichever comes first
+--
+-- A program's loop waits on one thing, mailbox.next, and gets the page's
+-- messages (kind; data), its timers' and its tasks' in the order they
+-- come: so it can wait for a click, a tick and a fetch at once without a
+-- select. Messages are any values; the page's are (kind; data).
+--
+-- Timers and tasks last as long as the program (nothing stops a task).
+
+-- | The mailbox: the page's messages come into it from now on
+open world =
+  ch = world.task.channel 0
+  _ = world.task.spawn (_forward ch)
+  (world = world; channel = ch)
+
+_forward ch w = (w.page.recv (-1)) ->
+  Just {val} =
+    _ = w.task.send ch val
+    _forward ch w
+  Nothing = _forward ch w
+
+-- | The next message, waiting for one
+next mb = (mb.world.task.recv mb.channel) ->
+  Just {val} = val
+  Nothing = next mb
+
+-- | Put a message in the mailbox
+post mb msg = mb.world.task.send mb.channel msg
+
+-- | msg, every secs seconds
+every mb secs msg = mb.world.task.spawn (_every mb.channel secs msg)
+_every ch secs msg w =
+  _ = w.time.sleep secs
+  _ = w.task.send ch msg
+  _every ch secs msg w
+
+-- | msg, once, after secs seconds
+after mb secs msg = mb.world.task.spawn (_after mb.channel secs msg)
+_after ch secs msg w =
+  _ = w.time.sleep secs
+  w.task.send ch msg
+
+-- | Run f (\w -> msg) as a task: its message, when it is done
+spawn mb f = mb.world.task.spawn (\w -> w.task.send mb.channel (f w))

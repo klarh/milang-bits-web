@@ -15,6 +15,7 @@ module. They use [milang-bits](https://github.com/klarh/milang-bits)'s
 |---------|-------------|
 | **[events](events/)** | DOM events as messages: `data-on-EVENT="name"` attributes (click, input, change, submit, keys, ...), and `listen` / `unlisten` for others, on CSS selectors, the window or the document. Each arrives as `(kind = "event"; data = (type; name; id; value; key; form))`. |
 | **[idiomorph](idiomorph/)** | `morph`: update part of the page by morphing it ([idiomorph](https://github.com/bigskysoftware/idiomorph), vendored, 0BSD), so re-rendering keeps inputs' focus and what is typed in them. |
+| **[mailbox](mailbox/)** | One place for everything a page program waits on (with threads): the page's messages, timers (`every`, `after`), tasks' results (`spawn`) and its own (`post`), taken in the order they come with `next`: a loop can wait for a click, a tick and a fetch at once. Example: [a clock](mailbox/examples/clock.mi). |
 | **[loom](loom/)** | A page as a model, an `update` and a `view` (the Elm architecture). `run`: effects (`\w -> Maybe msg`) run after each update, without threads; `runTasks`: effects run as tasks, the page going on meanwhile. Examples in [loom/examples](loom/examples/): a counter, a to-do list, loading data. |
 
 ```milang

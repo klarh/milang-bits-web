@@ -1,0 +1,20 @@
+-- mailbox: after and post, alongside the page's messages
+mailbox = import "../../mailbox/mailbox.mi"
+_events = import "../../events/events.mi"
+
+has r name = (getField r name) -> Just = True; Nothing = False
+
+loop mb log =
+  _ = mb.world.page.set (id = "log"; html = log)
+  m = mailbox.next mb
+  if (has m "note") (loop mb (log + m.note + ";")) (fromPage mb log m)
+
+fromPage mb log m =
+  _ = mailbox.post mb (note = "posted after " + m.data.name)
+  loop mb (log + m.data.name + ";")
+
+main world =
+  mb = mailbox.open world
+  _ = mailbox.after mb 0.3 (note = "later")
+  _ = world.page.set (id = "app"; html = "<button id=\"b\" data-on-click=\"click\">b</button>")
+  loop mb ""

@@ -1,0 +1,35 @@
+-- A clock, a button and a load, all at once:
+--   milang compile --target web --threads async clock.mi -o clock.html
+-- (serve the directory over HTTP, with a data.json next to the page)
+mailbox = import "../mailbox.mi"
+_events = import "../../events/events.mi"
+{html} = import "../../deps.mi"
+{el; text; on; render} = html
+
+load w = (w.fetch (url = "data.json")) ->
+  Ok {value} = (loaded = value.body)
+  Err {msg} = (loaded = "failed: " + msg)
+
+has r name = (getField r name) -> Just = True; Nothing = False
+
+show world s = world.page.set (id = "app"; html = render (el "div" [] [
+  el "p" [] [text ("seconds: " + toString s.ticks)],
+  el "button" [on "click" "more"] [text ("clicked " + toString s.clicks)],
+  el "button" [on "click" "load"] [text "load"],
+  el "pre" [] [text s.loaded]]))
+
+loop mb s =
+  _ = show mb.world s
+  m = mailbox.next mb
+  if (has m "tick") (loop mb (s <- (ticks = s.ticks + 1))) \
+    (if (has m "loaded") (loop mb (s <- (loaded = m.loaded))) (m.data.name ->
+      "more" = loop mb (s <- (clicks = s.clicks + 1))
+      "load" =
+        _ = mailbox.spawn mb load
+        loop mb (s <- (loaded = "loading..."))
+      _ = loop mb s))
+
+main world =
+  mb = mailbox.open world
+  _ = mailbox.every mb 1.0 (tick = 1)
+  loop mb (ticks = 0; clicks = 0; loaded = "")
