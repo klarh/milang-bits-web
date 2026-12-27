@@ -1,0 +1,7 @@
+-- A counter as a widget that never finishes: milang compile --target web counter.mi -o counter.html
+knot = import "../knot.mi"
+
+counter n = knot.andThen (knot.orr [knot.button "-", knot.text (" " + toString n + " "), knot.button "+"]) (\b ->
+  counter (if (b == "+") (n + 1) (n - 1)))
+
+main world = knot.run world (counter 0)

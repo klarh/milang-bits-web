@@ -1,0 +1,8 @@
+-- Asking, then choosing, then answering: milang compile --target web greet.mi -o greet.html
+knot = import "../knot.mi"
+
+greet = knot.andThen (knot.textInput "Your name?") (\name ->
+  knot.andThen (knot.orr [knot.text ("Hello, " + name + "! "), knot.button "hi", knot.button "bye"]) (\b ->
+    knot.text (b + ", " + name + ".")))
+
+main world = knot.run world (knot.andThen greet (\_ -> knot.text "done"))

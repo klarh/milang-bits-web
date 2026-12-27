@@ -1,0 +1,6 @@
+-- knot: an effect between widgets, and a checkbox
+knot = import "../../knot/knot.mi"
+
+main world = knot.run world (knot.andThen (knot.checkbox "agree") (\yes ->
+  knot.andThen (knot.effect (\w -> len w.argv)) (\n ->
+    knot.text ("agreed " + toString yes + ", argv " + toString n))))
