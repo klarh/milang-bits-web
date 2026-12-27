@@ -9,7 +9,7 @@ is up to libraries like these, and others can sit beside them.
 
 Each library lives in its own directory and is imported as a `.mi`
 module. They use [milang-bits](https://github.com/klarh/milang-bits)'s
-`html` (see `deps.mi`: for now a checkout of milang-bits next to this one).
+`html` (pinned in `deps.mi`).
 
 | Library | Description |
 |---------|-------------|
@@ -20,7 +20,8 @@ module. They use [milang-bits](https://github.com/klarh/milang-bits)'s
 ```milang
 loom = import "loom/loom.mi"
 _events = import "events/events.mi"
-{el; text; on; render} = import "../milang-bits/html/html.mi"
+{html} = import "deps.mi"
+{el; text; on; render} = html
 
 update model msg = msg.data.name ->
   "inc" = loom.pure (model + 1)
