@@ -147,7 +147,12 @@ vertexIn = shader.struct "Vertex" [shader.field "pos" (shader.vec 3), shader.fie
   shader.field "color" (shader.vec 4), shader.field "index" shader.i32, shader.field "model" (shader.mat 4), \
   shader.field "view" (shader.mat 4), shader.field "proj" (shader.mat 4), shader.field "eye" (shader.vec 3)]
 vertex f it = if (_has it "shade") (error "scene: give an item its vertex function before its shading (shaded reads what it gives)") \
-  (it <- (vert = _vertOf (shader.compileWith (prefix = "v") "mg_vertex" [vertexIn] f)))
+  (it <- (vert = _vertOf (shader.compileWith (prefix = "v") "mg_vertex" [_vertexInOf it] f)))
+-- (an item drawn for each element of a buffer: inst, its element, and
+-- instance, its index, too)
+_vertexInOf it = getField it "inst" ->
+  Just {val = i} = shader.struct "Vertex" (concat vertexIn.fields [shader.field "inst" i.t, shader.field "instance" shader.i32])
+  _ = vertexIn
 _has r n = getField r n ->
   Just = 1
   _ = 0
@@ -165,6 +170,22 @@ _stdTyOk f = tag f.ty == "TV" && f.ty.n == (if (f.name == "color") 4 3)
 _extraOut f = if (any (\n -> n == f.name) ["eye", "lightDir", "lightColor", "ambient"]) (error ("scene: a vertex function cannot give " + f.name + ": the surface has it")) \
   (if (not (any (\t -> t == tag f.ty) ["TF", "TI", "TV"])) (error ("scene: a vertex function's " + f.name + " is a number or a vector")) \
    (name = f.name; id = shader.safe f.name; std = 0; t = f.ty; wgsl = shader.typeName "wgsl" f.ty; glsl = shader.typeName "glsl" f.ty; flat = tag f.ty == "TI"))
+
+-- ── Instances ───────────────────────────────────────────────────
+
+-- instances name t item draws item once for each element of buffer name
+-- (see Computing; WebGPU only), of type t: where the element's pos is
+-- (or the element, a vec 3), added to the item's place; or, given a
+-- vertex function (after instances), where it says, v.inst the element
+-- and v.instance its index.
+--
+--   scene.item "ball" |> scene.instances "parts" particle
+
+instances name t it = if (_has it "vert") (error "scene: give an item its instances before its vertex function (it reads them)") \
+  (it <- (inst = (name = name; t = t; layout = _layout t; ty = shader.typeName "wgsl" t; decls = shader.declsOf "wgsl" t; pos = _instPos t)))
+-- (where an element says it is: the element, its pos, or nowhere)
+_instPos t = if (tag t == "TV" && t.n == 3) "e" \
+  (if (tag t == "TS" && any (\f -> f.name == "pos" && tag f.ty == "TV" && f.ty.n == 3) t.fields) "e.mpos" "")
 
 -- ── Meshes ──────────────────────────────────────────────────────
 
@@ -219,6 +240,44 @@ _gridPoint w d n height color i j =
 _gridIndices rows cols = _l.flatMap (\i -> _l.flatMap (\j -> _quad (i * (cols + 1) + j) (cols + 1)) (range 0 cols)) (range 0 rows)
 _quad a w = [a, a + w, a + 1, a + 1, a + w, a + w + 1]
 
+-- ── Computing ───────────────────────────────────────────────────
+
+-- Buffers of numbers, vectors and records of them can be kept on the GPU,
+-- by name, and computed by kernels: milang functions run on the GPU once
+-- for each element of their output (WebGPU only: WebGL2 has no compute).
+-- kernel ins f is f i b computing element i, b reading the buffers ins
+-- names (fields: name and element type), any element of them: b.pos j.
+--
+--   {(+); (-); (*); (/)} = scene.ops
+--   particle = shader.struct "Particle" [shader.field "pos" (shader.vec 3), shader.field "vel" (shader.vec 3)]
+--   fall dt i b =
+--     p = b.parts i
+--     (pos = p.pos + p.vel * dt; vel = p.vel + (x = 0.0; y = 0.0 - 9.8 * dt; z = 0.0))
+--   _ = scene.buffer world "s" "a" particle start
+--   _ = scene.run world "s" (scene.kernel [shader.field "parts" particle] (fall dt)) (from = (parts = "a"); out = "b"; n = 1000)
+--   _ = scene.read world "s" "b"      -- a "scene.data" message: (id; name; data; error)
+--
+-- The output's elements are records (or vectors or numbers) as f gives
+-- them, in the order f gives their fields; a kernel reading what another
+-- wrote reads it with a type of the same fields, in that order. A buffer
+-- is written by one kernel at a time and not read by the kernel writing
+-- it: run two buffers in turn (a to b, then b to a). Values f uses from
+-- outside are sent with each run.
+
+-- | A kernel: f i b, element i of its output, b reading the buffers ins
+-- names (fields: name; element type)
+kernel ins f = _kernelOf ins (shader.compileWith (prefix = "k") "mg_kernel" [shader.i32, shader.buffers ins] f)
+_kernelOf ins c = (wgsl = c.wgsl; out = _layout c.result; outTy = shader.typeName "wgsl" c.result; uniforms = _uniformsOf c \
+  ; ins = map (\f -> (name = f.name; id = shader.safe f.name; layout = _layout f.ty; ty = shader.typeName "wgsl" f.ty)) ins)
+-- (how a buffer's elements are laid out: k (f, i, v, m, s); n; fields)
+_layout t = t ->
+  TF = (k = "f"; n = 1; fields = [])
+  TI = (k = "i"; n = 1; fields = [])
+  TV = (k = "v"; n = t.n; fields = [])
+  TM = (k = "m"; n = t.n; fields = [])
+  TS = (k = "s"; n = 0; fields = map (\f -> (name = f.name; l = _layout f.ty)) t.fields)
+  _ = error "scene: a buffer holds numbers, vectors, matrices and records of them"
+
 -- ── The page ────────────────────────────────────────────────────
 
 -- | The scene's canvas id, width x height (fit "contain" unless "none"),
@@ -243,6 +302,18 @@ frames world id name = world.page.send (kind = "scene.frames"; data = (id = id; 
 stopFrames world id = world.page.send (kind = "scene.frames"; data = (id = id; name = ""; on = False))
 pointer world id name = world.page.send (kind = "scene.pointer"; data = (id = id; name = name))
 
+-- | Buffer name on the GPU: the elements xs, of type t (from shader: f32,
+-- i32, vec n, mat n, struct); a new one with the name replaces it
+buffer world id name t xs = world.page.send (kind = "scene.buffer"; data = (id = id; name = name; layout = _layout t; data = xs))
+-- | Kernel k run for n elements: the buffers it reads from those from
+-- names (its names = buffers'), its output into buffer out
+run world id k opts = world.page.send (kind = "scene.run"; data = (id = id; kernel = k; from = opts.from; out = opts.out; n = opts.n))
+-- | Buffer name's elements, asked for: a "scene.data" message (id; name;
+-- data; error), its vectors x y (z (w)), matrices c0 ..
+read world id name = world.page.send (kind = "scene.read"; data = (id = id; name = name))
+
+-- | Whether a message is a buffer's data (see read)
+isData msg = msg.kind == "scene.data"
 -- | Whether a message says the scene is ready (its data: id; backend; error)
 isReady msg = msg.kind == "scene.ready"
 isFrame msg = msg.kind == "frame"

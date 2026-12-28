@@ -1,0 +1,42 @@
+-- scene: kernels on the GPU (WebGPU): particles falling for two steps
+-- (a to b, b to a), each reading a buffer of weights and a value from
+-- outside; integers from a kernel reading no buffers; both read back
+scene = import "../../scene/scene.mi"
+_l = import "std/list"
+shader = scene.shader
+{(+); (-); (*); (/)} = scene.ops
+
+particle = shader.struct "Particle" [shader.field "pos" (shader.vec 3), shader.field "vel" (shader.vec 3)]
+fall dt i b =
+  p = b.parts i
+  (pos = p.pos + p.vel * dt; vel = p.vel + (x = 0.0; y = 0.0 - 10.0 * dt; z = 0.0) * b.w 1)
+doubled i b = i * 2
+
+ins = [shader.field "parts" particle, shader.field "w" shader.f32]
+start = map (\i -> (pos = (x = float i; y = 0.0; z = 0.0); vel = (x = 1.0; y = 2.0; z = 0.0))) (range 0 100)
+
+-- (a's element 3, and c)
+shown msg = msg.data.name ->
+  "a" = (_shownP (default (pos = (x = 0; y = 0; z = 0); vel = (x = 0; y = 0; z = 0)) (_l.at msg.data.data 3))) + ";n=" + toString (len msg.data.data)
+  _ = join "," (map toString msg.data.data)
+_shownP p = join "," (map toString [p.pos.x, p.pos.y, p.pos.z, p.vel.x, p.vel.y, p.vel.z])
+
+step dt world log msg =
+  _ = if (scene.isReady msg) (world.page.set (id = "ready"; html = "ready:" + msg.data.backend + ":" + msg.data.error)) (Ok 0)
+  log2 = if (scene.isData msg) (log + msg.data.name + "=" + shown msg + msg.data.error + "|") log
+  _ = world.page.set (id = "log"; html = log2)
+  log2
+
+main world =
+  -- (0.25, known only when the program runs)
+  dt = 0.25 * float (len world.argv)
+  _ = scene.open world (id = "s"; width = 100; height = 50; fit = "none"; backend = "webgpu")
+  _ = scene.buffer world "s" "a" particle start
+  _ = scene.buffer world "s" "w" shader.f32 [1.0, 2.0, 3.0, 4.0]
+  k = scene.kernel ins (fall dt)
+  _ = scene.run world "s" k (from = (parts = "a"; w = "w"); out = "b"; n = 100)
+  _ = scene.run world "s" k (from = (parts = "b"; w = "w"); out = "a"; n = 100)
+  _ = scene.read world "s" "a"
+  _ = scene.run world "s" (scene.kernel [] doubled) (from = (); out = "c"; n = 5)
+  _ = scene.read world "s" "c"
+  world.page.serve (state = ""; step = step dt)

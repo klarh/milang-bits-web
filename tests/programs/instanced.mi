@@ -1,0 +1,29 @@
+-- scene: items drawn for each element of a buffer (WebGPU): red boxes at
+-- the vectors of one sent from here; green ones where a kernel's
+-- particles are, placed by a vertex function, coloured by their vel.x
+scene = import "../../scene/scene.mi"
+shader = scene.shader
+{(+); (-); (*); (/)} = scene.ops
+
+particle = shader.struct "Particle" [shader.field "pos" (shader.vec 3), shader.field "vel" (shader.vec 3)]
+made i b = (pos = (x = 0.0; y = if (i == 0) 1.5 (0.0 - 1.5); z = 0.0); vel = (x = 1.0; y = 0.0; z = 0.0))
+h p = (x = p.x; y = p.y; z = p.z; w = 1.0)
+at v = (clip = v.proj * (v.view * ((v.model * h v.pos) + (x = v.inst.pos.x; y = v.inst.pos.y; z = v.inst.pos.z; w = 0.0))); k = v.inst.vel.x)
+
+view = scene.frame (scene.camera [0.0, 0.0, 5.0] [0.0, 0.0, 0.0]) \
+  [scene.item "box" |> scene.unlit |> scene.colored 1.0 0.0 0.0 |> scene.instances "pts" (shader.vec 3) \
+  , scene.item "box" |> scene.unlit |> scene.instances "q" particle |> scene.vertex at |> scene.shaded (\s -> (r = 0.0; g = s.k; b = 0.0))] \
+  <- (clear = [0.0, 0.0, 0.0])
+
+step world n msg =
+  _ = if (scene.isReady msg) (world.page.set (id = "log"; html = "ready:" + msg.data.backend + ":" + msg.data.error)) (Ok 0)
+  _ = if (scene.isFrame msg) (scene.draw world "s" view) (Ok 0)
+  n + 1
+
+main world =
+  _ = scene.open world (id = "s"; width = 200; height = 100; fit = "none"; backend = "webgpu")
+  _ = scene.mesh world "s" "box" (scene.box 1.0 1.0 1.0)
+  _ = scene.buffer world "s" "pts" (shader.vec 3) [(x = 0.0 - 3.0; y = 0.0; z = 0.0), (x = 3.0; y = 0.0; z = 0.0)]
+  _ = scene.run world "s" (scene.kernel [] made) (from = (); out = "q"; n = 2)
+  _ = scene.frames world "s" "tick"
+  world.page.serve (state = 0; step = step)

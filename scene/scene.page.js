@@ -20,6 +20,15 @@
 // and outs (name; id; std; wgsl; glsl; flat): pos, normal, color in place
 // of the usual (std), and extras, passed on (x<id>). Uniforms (name; ty;
 // val) are each frame's; one pipeline (program) is made for each pair.
+// Compute (WebGPU only): scene.buffer (id; name; layout; data) keeps a
+// buffer of elements laid out as layout (k: f, i, v, m, s; n; fields:
+// name, l) says; scene.run (id; kernel; from; out; n) runs kernel
+// (wgsl: mg_kernel(i32) reading mgb_<id> buffers; ins; out; outTy;
+// uniforms) for n elements into buffer out; scene.read (id; name) posts
+// "scene.data" (id; name; data; error).
+// An item with inst (name; layout; ty; decls; pos) is drawn once for each
+// element of buffer name (WebGPU only): at the element's pos (pos: its
+// WGSL, of e), or as its vert says, given the element and its index.
 // For tests: window.milangScene.pixel(id, x, y) draws the last frame again
 // and gives the pixel at x y (the canvas's units) as "r,g,b,a".
 const scenes = new Map();
@@ -105,7 +114,7 @@ const meshArrays = (d) => {
 const UTYPES = { float: ["f32", 4, 4, 1], int: ["i32", 4, 4, 1], vec2: ["vec2f", 8, 8, 2], vec3: ["vec3f", 16, 12, 3], vec4: ["vec4f", 16, 16, 4],
                  mat4: ["mat4x4f", 16, 64, 16] };
 const ownOf = (it) => [...(it.vert ? it.vert.uniforms : []), ...(it.shade ? it.shade.uniforms : [])];
-const stagesKey = (it) => (it.vert ? it.vert.wgsl : "") + "|" + (it.shade ? it.shade.wgsl + "|" + it.shade.n : "") + "|" +
+const stagesKey = (it) => (it.inst ? it.inst.ty + ":" + it.inst.pos + "|" : "") + (it.vert ? it.vert.wgsl : "") + "|" + (it.shade ? it.shade.wgsl + "|" + it.shade.n : "") + "|" +
   ownOf(it).map((u) => u.name + ":" + u.ty).join(",");
 const extrasOf = (vert) => (vert ? vert.outs.filter((o) => !o.std) : []);
 const layoutOf = (own) => {
@@ -130,6 +139,43 @@ const packInto = (f32, base, own) => {
   });
 };
 
+// ── buffers' elements: their layout (WGSL's, in storage), packed and
+// unpacked ──
+const roundUp = (x, a) => Math.ceil(x / a) * a;
+const storeOf = (L) => {
+  if (L.k === "f" || L.k === "i") return { align: 4, size: 4 };
+  if (L.k === "v") return { align: L.n === 2 ? 8 : 16, size: L.n * 4 };
+  if (L.k === "m") { const c = storeOf({ k: "v", n: L.n }); return { align: c.align, size: roundUp(c.size, c.align) * L.n, col: roundUp(c.size, c.align) }; }
+  let off = 0, align = 4;
+  const fields = L.fields.map((f) => {
+    const st = storeOf(f.l);
+    off = roundUp(off, st.align); align = Math.max(align, st.align);
+    const at = off; off += st.size;
+    return { name: f.name, l: f.l, at };
+  });
+  return { align, size: roundUp(off, align), fields };
+};
+const strideOf = (L) => { const st = storeOf(L); return roundUp(st.size, st.align); };
+// (what two layouts' bytes have in common: their kinds, not their names)
+const sigOf = (L) => L.k === "s" ? "s(" + L.fields.map((f) => sigOf(f.l)).join(",") + ")" : L.k + L.n;
+const VEC = ["x", "y", "z", "w"];
+const packEl = (L, v, f32, i32, at) => {
+  if (L.k === "f") f32[at / 4] = v;
+  else if (L.k === "i") i32[at / 4] = v;
+  else if (L.k === "v") { const xs = Array.isArray(v) ? v : Object.values(v); for (let k = 0; k < L.n; k++) f32[at / 4 + k] = xs[k]; }
+  else if (L.k === "m") { const st = storeOf(L); for (let c = 0; c < L.n; c++) packEl({ k: "v", n: L.n }, v["c" + c], f32, i32, at + c * st.col); }
+  else for (const f of storeOf(L).fields) packEl(f.l, v[f.name], f32, i32, at + f.at);
+};
+const unpackEl = (L, f32, i32, at) => {
+  if (L.k === "f") return f32[at / 4];
+  if (L.k === "i") return i32[at / 4];
+  if (L.k === "v") { const o = {}; for (let k = 0; k < L.n; k++) o[VEC[k]] = f32[at / 4 + k]; return o; }
+  if (L.k === "m") { const st = storeOf(L), o = {}; for (let c = 0; c < L.n; c++) o["c" + c] = unpackEl({ k: "v", n: L.n }, f32, i32, at + c * st.col); return o; }
+  const o = {};
+  for (const f of storeOf(L).fields) o[f.name] = unpackEl(f.l, f32, i32, at + f.at);
+  return o;
+};
+
 // ── WebGPU ──
 const WGSL_U = `
 struct U { mvp: mat4x4f, model: mat4x4f, color: vec4f, light: vec4f, lightColor: vec4f, fog: vec4f, fogRange: vec4f, eye: vec4f,
@@ -148,14 +194,19 @@ const wgslOf = (it) => {
   const vert = it.vert, shade = it.shade, own = wgslOwn(ownOf(it)), vo = wgslVO(extrasOf(vert));
   const outs = vert ? (vert.whole ? "  o.pos = r;\n" : "  o.pos = r.mclip;\n" + vert.outs.map((o) =>
     "  o." + (o.std ? { pos: "w", normal: "n", color: "c" }[o.name] : "x" + o.id) + " = r.m" + o.id + ";\n").join("")) : "";
-  const vs = WGSL_U + vo + (vert ? own + vert.wgsl : "") + `
-@vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) c: vec3f, @builtin(vertex_index) vi: u32) -> VO {
+  const inst = it.inst;
+  const insts = inst ? (vert ? "" : inst.decls + "\n") + "@group(2) @binding(0) var<storage, read> mgi: array<" + inst.ty + ">;\n" : "";
+  const placed = inst && !vert && inst.pos ? "  let e = mgi[ii];\n  o.w = o.w + " + inst.pos + ";\n  o.pos = u.proj * (u.view * vec4f(o.w, 1.0));\n" : "";
+  const vs = WGSL_U + vo + insts + (vert ? own + vert.wgsl : "") + `
+@vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) c: vec3f, @builtin(vertex_index) vi: u32,
+              @builtin(instance_index) ii: u32) -> VO {
   var o: VO;
   o.pos = u.mvp * vec4f(p, 1.0);
   o.n = (u.model * vec4f(n, 0.0)).xyz;
   o.c = vec4f(c, 1.0) * u.color;
   o.w = (u.model * vec4f(p, 1.0)).xyz;
-` + (vert ? "  let r = mg_vertex(Vertex(p, n, o.c, i32(vi), u.model, u.view, u.proj, u.eye.xyz));\n" + outs : "") + `  return o;
+` + placed + (vert ? "  let r = mg_vertex(Vertex(p, n, o.c, i32(vi), u.model, u.view, u.proj, u.eye.xyz" +
+    (inst ? ", mgi[ii], i32(ii)" : "") + "));\n" + outs : "") + `  return o;
 }`;
   const fog = `
 fn mg_fog(c: vec3f, w: vec3f) -> vec3f {
@@ -224,6 +275,16 @@ const initWebGPU = async (s) => {
                                                             buffer: { type: "uniform", hasDynamicOffset: true } }] });
   const layout1 = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
                                                              buffer: { type: "uniform", hasDynamicOffset: true } }] });
+  // (an instanced item's: its buffer, group 2; group 1 empty if it has
+  // no uniforms of its own)
+  const layout2 = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: "read-only-storage" } }] });
+  const layoutNone = device.createBindGroupLayout({ entries: [] });
+  const bindNone = device.createBindGroup({ layout: layoutNone, entries: [] });
+  const instBinds = new WeakMap();
+  const instBind = (buf) => {
+    if (!instBinds.has(buf)) instBinds.set(buf, device.createBindGroup({ layout: layout2, entries: [{ binding: 0, resource: { buffer: buf } }] }));
+    return instBinds.get(buf);
+  };
   const pipelines = new Map();
   const pipeline = (fmt, it) => {
     const key = fmt + "|" + stagesKey(it);
@@ -232,7 +293,7 @@ const initWebGPU = async (s) => {
       const code = wgslOf(it);
       const own = ownOf(it).length;
       pipelines.set(key, device.createRenderPipeline({
-        layout: device.createPipelineLayout({ bindGroupLayouts: own ? [layout, layout1] : [layout] }),
+        layout: device.createPipelineLayout({ bindGroupLayouts: it.inst ? [layout, own ? layout1 : layoutNone, layout2] : own ? [layout, layout1] : [layout] }),
         vertex: { module: moduleOf(code.vs), entryPoint: "vs", buffers: [vb(0), vb(1), vb(2)] },
         fragment: { module: moduleOf(code.fs), entryPoint: "fs", targets: [{ format: fmt, blend: {
           color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" },
@@ -243,6 +304,7 @@ const initWebGPU = async (s) => {
     }
     return pipelines.get(key);
   };
+  const bufs = new Map();
   let ubuf = null, ubufSize = 0, bind = null, ubuf1 = null, bind1 = null, depth = null;
   const meshes = new Map();
   const buffer = (data, usage) => {
@@ -255,7 +317,7 @@ const initWebGPU = async (s) => {
       if (depth) depth.destroy();
       depth = device.createTexture({ size: [w, h], format: "depth24plus", usage: GPUTextureUsage.RENDER_ATTACHMENT });
     }
-    const items = fr.items.filter((it) => meshes.has(it.mesh));
+    const items = fr.items.filter((it) => meshes.has(it.mesh) && (!it.inst || bufs.has(it.inst.name)));
     // (each item's: 512 bytes of the usual, 256 of its own)
     const need = Math.max(1, items.length) * 512;
     if (need > ubufSize) {
@@ -281,15 +343,91 @@ const initWebGPU = async (s) => {
       pass.setPipeline(pipeline(fmt, it));
       pass.setBindGroup(0, bind, [i * 512]);
       if (ownOf(it).length) pass.setBindGroup(1, bind1, [i * 256]);
+      else if (it.inst) pass.setBindGroup(1, bindNone);
+      if (it.inst) pass.setBindGroup(2, instBind(bufs.get(it.inst.name).buf));
       pass.setVertexBuffer(0, m.pos); pass.setVertexBuffer(1, m.nor); pass.setVertexBuffer(2, m.col);
       pass.setIndexBuffer(m.idx, "uint32");
-      pass.drawIndexed(m.count);
+      pass.drawIndexed(m.count, it.inst ? bufs.get(it.inst.name).n : 1);
     });
     pass.end();
     return enc;
   };
+  // ── compute ──
+  const kernels = new Map();
+  const STORE = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST | GPUBufferUsage.VERTEX;
+  const keep = (name, L, n, data) => {
+    const old = bufs.get(name), stride = strideOf(L), size = Math.max(16, n * stride);
+    let buf = old && old.buf.size === size ? old.buf : null;
+    if (!buf) { if (old) old.buf.destroy(); buf = device.createBuffer({ size, usage: STORE }); }
+    if (data) device.queue.writeBuffer(buf, 0, data);
+    bufs.set(name, { buf, layout: L, n, stride, sig: sigOf(L) });
+    return buf;
+  };
+  const kernelWgsl = (k) => {
+    const own = layoutOf(k.uniforms), last = k.ins.length + 1;
+    return k.ins.map((b, j) => "@group(0) @binding(" + j + ") var<storage, read> mgb_" + b.id + ": array<" + b.ty + ">;\n").join("") +
+      "@group(0) @binding(" + k.ins.length + ") var<storage, read_write> mg_out: array<" + k.outTy + ">;\n" +
+      (own.fields.length ? "struct MgU { " + own.fields.map((f) => "u_" + f.name + ": " + f.wgsl + ",").join(" ") + " }\n" +
+        "@group(0) @binding(" + last + ") var<uniform> mgu: MgU;\n" : "") + k.wgsl + `
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= arrayLength(&mg_out)) { return; }
+  mg_out[g.x] = mg_kernel(i32(g.x));
+}`;
+  };
+  const kernelOf = (k) => {
+    const key = k.wgsl + "|" + k.ins.map((b) => b.ty).join(",") + "|" + k.outTy + "|" + k.uniforms.map((u) => u.name + ":" + u.ty).join(",");
+    if (!kernels.has(key)) kernels.set(key, device.createComputePipeline({ layout: "auto", compute: { module: moduleOf(kernelWgsl(k)), entryPoint: "main" } }));
+    return kernels.get(key);
+  };
+  const run = (d) => {
+    const k = d.kernel, ins = k.ins.map((b) => {
+      const name = d.from[b.name], have = bufs.get(name);
+      if (!have) throw new Error("no buffer " + name + " (for " + b.name + ")");
+      if (have.sig !== sigOf(b.layout)) throw new Error("buffer " + name + " holds " + have.sig + ", not the " + sigOf(b.layout) + " " + b.name + " is");
+      if (name === d.out) throw new Error("buffer " + name + " is read and written by one run: run two in turn");
+      return have.buf;
+    });
+    const out = keep(d.out, k.out, d.n, null), pipe = kernelOf(k), entries = ins.map((b, j) => ({ binding: j, resource: { buffer: b } }));
+    entries.push({ binding: ins.length, resource: { buffer: out } });
+    // (its uniforms: a buffer for this run, gone once it has run)
+    let ub = null;
+    if (k.uniforms.length) {
+      const lay = layoutOf(k.uniforms), f32 = new Float32Array(Math.max(4, lay.size / 4));
+      packInto(f32, 0, k.uniforms);
+      ub = buffer(f32, GPUBufferUsage.UNIFORM);
+      entries.push({ binding: ins.length + 1, resource: { buffer: ub } });
+    }
+    const enc = device.createCommandEncoder(), pass = enc.beginComputePass();
+    pass.setPipeline(pipe);
+    pass.setBindGroup(0, device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries }));
+    pass.dispatchWorkgroups(Math.ceil(d.n / 64));
+    pass.end();
+    device.queue.submit([enc.finish()]);
+    if (ub) ub.destroy();
+  };
+  const read = async (d) => {
+    const b = bufs.get(d.name);
+    if (!b) return { error: "no buffer " + d.name };
+    const size = b.n * b.stride, out = device.createBuffer({ size: Math.max(16, size), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const enc = device.createCommandEncoder();
+    if (size) enc.copyBufferToBuffer(b.buf, 0, out, 0, size);
+    device.queue.submit([enc.finish()]);
+    await out.mapAsync(GPUMapMode.READ);
+    const bytes = out.getMappedRange().slice(0), f32 = new Float32Array(bytes), i32 = new Int32Array(bytes);
+    out.unmap(); out.destroy();
+    const data = [];
+    for (let i = 0; i < b.n; i++) data.push(unpackEl(b.layout, f32, i32, i * b.stride));
+    return { data };
+  };
   return {
     name: "webgpu",
+    buffer: (d) => {
+      const n = d.data.length, stride = strideOf(d.layout), bytes = new ArrayBuffer(Math.max(16, n * stride));
+      const f32 = new Float32Array(bytes), i32 = new Int32Array(bytes);
+      d.data.forEach((v, i) => packEl(d.layout, v, f32, i32, i * stride));
+      keep(d.name, d.layout, n, bytes);
+    },
+    run, read,
     mesh: (d) => {
       const a = meshArrays(d), old = meshes.get(d.name);
       if (old) for (const b of [old.pos, old.nor, old.col, old.idx]) b.destroy();
@@ -405,6 +543,7 @@ const initWebGL2 = (s) => {
     for (const it of fr.items) {
       const m = meshes.get(it.mesh);
       if (!m) continue;
+      if (it.inst && !s.warnedInst) { s.warnedInst = true; console.error("scene (webgl2): instances need WebGPU: each instanced item is drawn once"); }
       const P = programFor(it), loc = P.loc;
       gl.useProgram(P.prog);
       if (P !== plain) for (const v of ownOf(it)) {
@@ -426,6 +565,9 @@ const initWebGL2 = (s) => {
   };
   return {
     name: "webgl2",
+    buffer: () => {},
+    run: () => { throw new Error("no compute on WebGL2"); },
+    read: async () => ({ error: "no compute on WebGL2" }),
     mesh: (d) => {
       const a = meshArrays(d), old = meshes.get(d.name);
       if (old) { gl.deleteVertexArray(old.vao); for (const b of old.bufs) gl.deleteBuffer(b); }
@@ -499,6 +641,15 @@ milang.on("scene.draw", (d) => {
   s.pending = d.frame;
   later(s, () => { if (s.pending) { s.last = s.pending; s.pending = null; s.gfx.draw(s.last); } s.waiting = false; });
   if (!s.gfx) s.waiting = false;
+});
+milang.on("scene.buffer", (d) => { const s = open(d); later(s, () => s.gfx.buffer(d)); });
+milang.on("scene.run", (d) => { const s = open(d); later(s, () => s.gfx.run(d)); });
+milang.on("scene.read", (d) => {
+  const s = open(d);
+  s.q = s.q.then(async () => {
+    const r = s.gfx ? await s.gfx.read(d) : { error: "no backend" };
+    milang.post("scene.data", { id: d.id, name: d.name, data: r.data || [], error: r.error || "" });
+  }).catch((e) => milang.post("scene.data", { id: d.id, name: d.name, data: [], error: String(e.message || e) }));
 });
 milang.on("scene.skip", (d) => { open(d).waiting = false; });
 
