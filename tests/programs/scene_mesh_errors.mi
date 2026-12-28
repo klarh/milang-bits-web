@@ -1,0 +1,17 @@
+-- scene.mesh refuses lists of the wrong length (rather than drawing white,
+-- or computing normals in their place); the page shows what each gave
+scene = import "../../scene/scene.mi"
+
+tri = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+sent world m = (world.task.try (\w -> scene.mesh w "s" "t" m)) ->
+  Ok {value} = "ok"
+  Err {msg} = msg
+
+main world =
+  _ = scene.open world (id = "s"; width = 50; height = 50; fit = "none")
+  outcomes = [ sent world (scene.meshOf tri [] [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0] [0, 1, 2])
+             , sent world (scene.meshOf tri [] [1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0] [0, 1, 2])
+             , sent world (scene.meshOf tri [0.0, 0.0, 1.0] [] [0, 1, 2])
+             , sent world (scene.meshOf tri [] [] [0, 1]) ]
+  _ = world.page.set (id = "log"; html = join "|" outcomes)
+  world.page.serve (state = 0; step = \w n msg -> n)

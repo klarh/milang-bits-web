@@ -102,6 +102,12 @@ CASES = [
          steps=['(document.getElementById("log")?.textContent ?? "").startsWith("ready:")', scene_px_is(100, 50, '255,0,0,255'),
                 scene_px_is(75, 33, '0,255,0,255'), scene_px_is(5, 95, '0,0,255,255')],
          final='document.getElementById("log").textContent', want='ready:webgl2:'),
+    dict(name='scene-mesh-errors', file='tests/programs/scene_mesh_errors.mi', threads=['none'],
+         steps=['(document.getElementById("log")?.textContent ?? "") !== ""'],
+         final='document.getElementById("log").textContent',
+         want='ok|scene.mesh t: colours (r g b; [] for white) are 3 numbers a vertex: 12 numbers for 3 vertices (9)'
+              '|scene.mesh t: normals (x y z; [] to compute them) are 3 numbers a vertex: 3 numbers for 3 vertices (9)'
+              '|scene.mesh t: indices are three a triangle: 2'),
     dict(name='shaded-webgpu', file='tests/programs/shaded.mi', threads=['none'], query='?arg=webgpu', gpu=True, skip='ready:none',
          steps=['(document.getElementById("log")?.textContent ?? "").startsWith("ready:")', scene_px_is(90, 50, '51,153,0,255'),
                 scene_px_is(110, 50, '51,153,255,255'), scene_px_is(35, 50, '153,153,0,255'), scene_px_is(165, 50, '153,153,153,255')],

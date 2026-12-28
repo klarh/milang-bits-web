@@ -192,8 +192,8 @@ _instPos t = if (tag t == "TV" && t.n == 3) "e" \
 -- ── Meshes ──────────────────────────────────────────────────────
 
 -- | A mesh of its own: positions, normals ([] to compute them), colours
--- ([] for white), each flat (x y z, r g b a vertex), and indices (three a
--- triangle)
+-- ([] for white), each flat (x y z, or r g b, a vertex), and indices
+-- (three a triangle). (Lists of other lengths are an error when it is sent.)
 meshOf positions normals colors indices = (positions = positions; normals = normals; colors = colors; indices = indices)
 
 -- | A box, w x h x d, about 0 0 0
@@ -289,8 +289,19 @@ open world spec = world.page.send (kind = "scene.open"; data = (id = spec.id; wi
   ; parent = default "" (getField spec "parent"); fit = default "contain" (getField spec "fit") \
   ; backend = default "auto" (getField spec "backend")))
 -- | A mesh, by name (a new one with the name replaces it)
-mesh world id name m = world.page.send (kind = "scene.mesh"; data = (id = id; name = name; positions = m.positions \
-  ; normals = m.normals; colors = m.colors; indices = m.indices))
+mesh world id name m = world.page.send (kind = "scene.mesh"; data = _meshData id name (_checkedMesh name m))
+_meshData id name m = (id = id; name = name; positions = m.positions; normals = m.normals; colors = m.colors; indices = m.indices)
+-- (a mesh's lists, of the lengths its vertices call for: or an error,
+-- rather than white or normals computed in their place)
+_checkedMesh name m =
+  np = len m.positions
+  nv = np / 3
+  bad what = error ("scene.mesh " + name + ": " + what)
+  per what k n = what + " are " + toString k + " numbers a vertex: " + toString n + " numbers for " + toString nv + " vertices (" + toString (nv * k) + ")"
+  if (np % 3 /= 0) (bad ("positions are x y z a vertex: " + toString np + " numbers")) \
+    (if (len m.normals /= 0 && len m.normals /= np) (bad (per "normals (x y z; [] to compute them)" 3 (len m.normals))) \
+    (if (len m.colors /= 0 && len m.colors /= np) (bad (per "colours (r g b; [] for white)" 3 (len m.colors))) \
+    (if (len m.indices % 3 /= 0) (bad ("indices are three a triangle: " + toString (len m.indices))) m)))
 -- | A frame, drawn
 draw world id fr = world.page.send (kind = "scene.draw"; data = (id = id; frame = fr))
 skip world id = world.page.send (kind = "scene.skip"; data = (id = id))
