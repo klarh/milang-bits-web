@@ -80,13 +80,22 @@ unlit it = it <- (lit = False)
 --   stripes s = scene.lit s (if (m.sin (s.pos.y * 12.0) > 0.0) (r = 1.0; g = 0.8; b = 0.2) (r = 0.3; g = 0.1; b = 0.1))
 --   scene.item "ring" |> scene.shaded stripes
 
-surface = shader.struct "Surface" [shader.field "pos" (shader.vec 3), shader.field "normal" (shader.vec 3), \
+-- An item given a vertex function first (see Vertices) has the fields
+-- that function gives beyond clip, pos, normal and color in s too.
+
+_surfaceStd = [shader.field "pos" (shader.vec 3), shader.field "normal" (shader.vec 3), \
   shader.field "color" (shader.vec 4), shader.field "eye" (shader.vec 3), shader.field "lightDir" (shader.vec 3), \
   shader.field "lightColor" (shader.vec 3), shader.field "ambient" shader.f32]
-shaded f it = it <- (shade = _shadeOf (shader.compile "mg_shade" [surface] f))
-_shadeOf c = if (tag c.result /= "TV" || c.result.n < 3) (error "scene: a shaded item's function gives a colour: r g b, or r g b a") \
-  (wgsl = c.wgsl; glsl = c.glsl; n = c.result.n \
-   ; uniforms = map (\u -> (name = shader.safe u.name; ty = shader.typeName "glsl" u.ty; val = u.val)) c.uniforms)
+surface = shader.struct "Surface" _surfaceStd
+shaded f it = it <- (shade = _shadeOf (_extrasOf it) (shader.compileWith (prefix = "f") "mg_shade" [_surfaceWith (_extrasOf it)] f))
+_surfaceWith extras = shader.struct "Surface" (concat _surfaceStd (map (\e -> shader.field e.name e.t) extras))
+_extrasOf it = getField it "vert" ->
+  Just {val = v} = filter (\o -> not o.std) v.outs
+  _ = []
+_shadeOf extras c = if (tag c.result /= "TV" || c.result.n < 3) (error "scene: a shaded item's function gives a colour: r g b, or r g b a") \
+  (wgsl = c.wgsl; glsl = c.glsl; n = c.result.n; extras = map (\e -> e.id) extras; uniforms = _uniformsOf c)
+_uniformsOf c = map (\u -> (name = u.id; ty = _uniformTy u.ty; val = u.val)) c.uniforms
+_uniformTy t = if (tag t == "TM" && t.n /= 4) (error "scene: a matrix from outside is a mat4") (shader.typeName "glsl" t)
 
 -- | A colour (r g b) lit at s as an unshaded item is: the ambient light,
 -- and the light where the surface faces it
@@ -94,6 +103,68 @@ lit s rgb =
   d = 0.0 - (s.normal.x * s.lightDir.x + s.normal.y * s.lightDir.y + s.normal.z * s.lightDir.z)
   k = if (d > 0.0) d 0.0
   (r = rgb.r * (s.ambient + k * s.lightColor.r); g = rgb.g * (s.ambient + k * s.lightColor.g); b = rgb.b * (s.ambient + k * s.lightColor.b))
+
+-- ── Vertices ────────────────────────────────────────────────────
+
+-- An item's vertices can be placed by a milang function of its own:
+-- vertex f item draws item with each vertex where f v says, v what is
+-- known of it:
+--
+--   pos         where it is in the mesh (x y z)
+--   normal      the mesh's normal there (x y z)
+--   color       the item's colour times the vertex's (r g b a)
+--   index       its index in the mesh (an integer)
+--   model       the item's place, turn and scale (a matrix: see below)
+--   view        the camera's view (a matrix)
+--   proj        the camera's projection (a matrix)
+--   eye         where the camera is (x y z)
+--
+-- f gives the vertex's clip-space position (x y z w): proj * (view *
+-- (model * p)) puts it where the item would be. Or f gives a record of
+-- it, clip, and of any of
+--
+--   pos         where the vertex is in the scene, for fog and shading (x y z)
+--   normal      the surface's direction there (x y z)
+--   color       its colour (r g b a)
+--
+-- (not given: as without f), and of values of its own: numbers and
+-- vectors, interpolated across each triangle (integers are not: they are
+-- the first vertex's). A shaded item's function has those in s too (give
+-- the item its vertex function first). A matrix is a record of its
+-- columns c0 c1 c2 c3 (each x y z w); the operators of ops (+ - * / of
+-- vectors and matrices) compute with them:
+--
+--   {(+); (-); (*); (/)} = scene.ops
+--   wave t v =
+--     p = v.pos + (x = 0.0; y = 0.2 * m.sin (v.pos.x * 4.0 + t); z = 0.0)
+--     w = v.model * (x = p.x; y = p.y; z = p.z; w = 1.0)
+--     (clip = v.proj * (v.view * w); pos = (x = w.x; y = w.y; z = w.z); height = p.y)
+--   scene.item "grid" |> scene.vertex (wave t) |> scene.shaded (\s -> scene.lit s (r = s.height; g = 0.5; b = 1.0))
+
+-- | + - * / of vectors and matrices (shader's ops)
+ops = shader.ops
+vertexIn = shader.struct "Vertex" [shader.field "pos" (shader.vec 3), shader.field "normal" (shader.vec 3), \
+  shader.field "color" (shader.vec 4), shader.field "index" shader.i32, shader.field "model" (shader.mat 4), \
+  shader.field "view" (shader.mat 4), shader.field "proj" (shader.mat 4), shader.field "eye" (shader.vec 3)]
+vertex f it = if (_has it "shade") (error "scene: give an item its vertex function before its shading (shaded reads what it gives)") \
+  (it <- (vert = _vertOf (shader.compileWith (prefix = "v") "mg_vertex" [vertexIn] f)))
+_has r n = getField r n ->
+  Just = 1
+  _ = 0
+_vertOf c = _vertWith c (_vertOuts c.result)
+_vertWith c outs = (wgsl = c.wgsl; glsl = c.glsl; rty = shader.typeName "glsl" c.result; whole = tag c.result == "TV"; outs = outs; uniforms = _uniformsOf c)
+_vertOuts t = if (tag t == "TV" && t.n == 4) [] \
+  (if (tag t /= "TS" || not (any (\f -> f.name == "clip") t.fields)) (error "scene: a vertex function gives a clip position (x y z w), or a record of one, clip, and more") \
+   (if (_clipOk t) (map _vertOut (filter (\f -> f.name /= "clip") t.fields)) []))
+_clipOk t = all (\f -> f.name /= "clip" || (tag f.ty == "TV" && f.ty.n == 4)) t.fields || error "scene: a vertex function's clip is x y z w"
+_vertOut f = _vertOutOf f (any (\n -> n == f.name) ["pos", "normal", "color"])
+_vertOutOf f std = if std (_stdOut f) (_extraOut f)
+_stdOut f = if (_stdTyOk f) (name = f.name; id = shader.safe f.name; std = 1; t = f.ty; wgsl = ""; glsl = ""; flat = 0) \
+  (error ("scene: a vertex function's " + f.name + " is " + (if (f.name == "color") "r g b a" "x y z")))
+_stdTyOk f = tag f.ty == "TV" && f.ty.n == (if (f.name == "color") 4 3)
+_extraOut f = if (any (\n -> n == f.name) ["eye", "lightDir", "lightColor", "ambient"]) (error ("scene: a vertex function cannot give " + f.name + ": the surface has it")) \
+  (if (not (any (\t -> t == tag f.ty) ["TF", "TI", "TV"])) (error ("scene: a vertex function's " + f.name + " is a number or a vector")) \
+   (name = f.name; id = shader.safe f.name; std = 0; t = f.ty; wgsl = shader.typeName "wgsl" f.ty; glsl = shader.typeName "glsl" f.ty; flat = tag f.ty == "TI"))
 
 -- ── Meshes ──────────────────────────────────────────────────────
 

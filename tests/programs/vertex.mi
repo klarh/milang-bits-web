@@ -1,0 +1,39 @@
+-- scene: items placed by vertex functions of their own: one moved left
+-- (giving its clip position alone), one passing values of its own on to
+-- its shading (a float and an integer), one lifted by a matrix from
+-- outside, coloured and lit by what it gives
+scene = import "../../scene/scene.mi"
+{(+); (-); (*); (/)} = scene.ops
+
+h p = (x = p.x; y = p.y; z = p.z; w = 1.0)
+-- 3 k to the left
+moved k v = v.proj * (v.view * ((v.model * h v.pos) - (x = 3.0 * k; y = 0.0; z = 0.0; w = 0.0)))
+-- blue, and red on the right half (side > 0)
+sided v =
+  w = v.model * h v.pos
+  (clip = v.proj * (v.view * w); pos = (x = w.x; y = w.y; z = w.z); side = v.pos.x; idx = v.index)
+paint s = (r = if (s.side > 0.0) 1.0 0.0; g = if (s.idx >= 0) 0.0 1.0; b = 1.0)
+-- green, facing the camera, moved by tm
+lifted tm v = (clip = v.proj * (v.view * (tm * (v.model * h v.pos))); color = (r = 0.0; g = 1.0; b = 0.0; a = 1.0); normal = (x = 0.0; y = 0.0; z = 1.0))
+
+view k tm = scene.frame (scene.camera [0.0, 0.0, 5.0] [0.0, 0.0, 0.0]) \
+  [scene.item "box" |> scene.unlit |> scene.colored 1.0 0.0 0.0 |> scene.vertex (moved k) \
+  , scene.item "box" |> scene.at 3.0 0.0 0.0 |> scene.vertex sided |> scene.shaded paint \
+  , scene.item "box" |> scene.vertex (lifted tm)] \
+  <- (clear = [0.0, 0.0, 0.0]; light = scene.light [0.0, 0.0, 0.0 - 1.0] [0.4, 0.4, 0.4] 0.2)
+
+step k tm world n msg =
+  _ = if (scene.isReady msg) (world.page.set (id = "log"; html = "ready:" + msg.data.backend + ":" + msg.data.error)) (Ok 0)
+  _ = if (scene.isFrame msg) (scene.draw world "s" (view k tm)) (Ok 0)
+  n + 1
+
+main world =
+  backend = default "auto" (world.argv |> (\a -> if (len a > 1) (Just (a.tail).head) Nothing))
+  -- (1.0, known only when the program runs)
+  k = 0.5 * float (len world.argv)
+  col x y z w = (x = x; y = y; z = z; w = w)
+  tm = (c0 = col 1.0 0.0 0.0 0.0; c1 = col 0.0 1.0 0.0 0.0; c2 = col 0.0 0.0 1.0 0.0; c3 = col 0.0 (1.5 * k) 0.0 1.0)
+  _ = scene.open world (id = "s"; width = 200; height = 100; fit = "none"; backend = backend)
+  _ = scene.mesh world "s" "box" (scene.box 1.0 1.0 1.0)
+  _ = scene.frames world "s" "tick"
+  world.page.serve (state = 0; step = step k tm)
