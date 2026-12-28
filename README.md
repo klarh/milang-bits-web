@@ -60,14 +60,8 @@ milang compile --target web games/lantern/lantern.mi -o lantern.html
 
 ## Demos
 
-- **[Lennard-Jones disks](demos/md/)** (scene, compute): molecular dynamics
-  of 1024 disks in a periodic box. Compute kernels take eight steps each
-  frame, and the disks are drawn from the same GPU buffer, coloured by
-  speed. Up and down arrows (or W and S) heat and cool them. Needs WebGPU.
-
-```bash
-milang compile --target web demos/md/md.mi -o md.html
-```
+Demos built on these libraries (molecular dynamics on the GPU, and more)
+live in [milang-web-demos](https://github.com/klarh/milang-web-demos).
 
 ## Tests
 

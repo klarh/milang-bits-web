@@ -129,13 +129,6 @@ CASES = [
                 scene_px_is(158, 50, '255,0,0,255'), scene_px_is(100, 50, '0,0,0,255'), scene_px_is(100, 20, '0,255,0,255'),
                 scene_px_is(100, 80, '0,255,0,255')],
          final='document.getElementById("log").textContent', want='ready:webgpu:'),
-    # the MD demo: it steps, stays physical (T from 0.3 to 3) and draws its disks
-    dict(name='demo-md', file='demos/md/md.mi', threads=['none'], gpu=True, skip='ready:none',
-         steps=['/step [1-9]/.test(document.getElementById("app")?.textContent ?? "") || /needs WebGPU/.test(document.getElementById("app")?.textContent ?? "")'],
-         final='(async () => { const t = document.getElementById("app").textContent; if (/needs WebGPU/.test(t)) return "ready:none"; '
-               'let hit = 0; for (let i = 0; i < 20; i++) for (let j = 0; j < 20; j++) if (await window.milangScene.pixel("md", 15 + i * 30, 15 + j * 30) !== "10,13,20,255") hit++; '
-               'const T = parseFloat((t.match(/T = ([0-9.]+)/) || [])[1]); return (T > 0.3 && T < 3 ? "T ok" : "T " + T) + (hit > 100 ? ", drawn" : ", " + hit + " drawn"); })()',
-         want='T ok, drawn'),
     dict(name='canvas', file='tests/programs/canvas.mi', threads=['none', 'async'],
          steps=[px(20, 20) + ' === "255,0,0,255"', px(50, 20) + ' === "0,0,0,255"', px(85, 10) + ' === "128,128,128,255"',
                 key('keydown', 'ArrowLeft'), px(50, 20) + ' === "0,255,0,255"',
