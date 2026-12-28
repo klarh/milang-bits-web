@@ -236,6 +236,8 @@ fn mg_fog(c: vec3f, w: vec3f) -> vec3f {
   return { vs, fs };
 };
 
+// (samples a pixel, WebGPU: 4, the one count besides 1 every device has)
+const SAMPLES = 4;
 const initWebGPU = async (s) => {
   if (!navigator.gpu) throw new Error("no WebGPU");
   // (asked again if there is none at first: a browser may have none for
@@ -300,12 +302,25 @@ const initWebGPU = async (s) => {
           alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" } } }] },
         primitive: { topology: "triangle-list", cullMode: "none" },
         depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" },
+        multisample: { count: SAMPLES },
       }));
     }
     return pipelines.get(key);
   };
   const bufs = new Map();
   let ubuf = null, ubufSize = 0, bind = null, ubuf1 = null, bind1 = null, depth = null;
+  // (frames are drawn SAMPLES times a pixel, then resolved into the target:
+  // edges antialiased, as WebGL2's canvas does; a colour target for each
+  // format drawn to, the size of the last)
+  const msaa = new Map();
+  const msaaOf = (fmt, w, h) => {
+    const old = msaa.get(fmt);
+    if (old && old.width === w && old.height === h) return old;
+    if (old) old.destroy();
+    const t = device.createTexture({ size: [w, h], format: fmt, sampleCount: SAMPLES, usage: GPUTextureUsage.RENDER_ATTACHMENT });
+    msaa.set(fmt, t);
+    return t;
+  };
   const meshes = new Map();
   const buffer = (data, usage) => {
     const b = device.createBuffer({ size: Math.max(4, data.byteLength), usage: usage | GPUBufferUsage.COPY_DST });
@@ -315,7 +330,7 @@ const initWebGPU = async (s) => {
   const render = (fr, view, fmt, w, h) => {
     if (!depth || depth.width !== w || depth.height !== h) {
       if (depth) depth.destroy();
-      depth = device.createTexture({ size: [w, h], format: "depth24plus", usage: GPUTextureUsage.RENDER_ATTACHMENT });
+      depth = device.createTexture({ size: [w, h], format: "depth24plus", sampleCount: SAMPLES, usage: GPUTextureUsage.RENDER_ATTACHMENT });
     }
     const items = fr.items.filter((it) => meshes.has(it.mesh) && (!it.inst || bufs.has(it.inst.name)));
     // (each item's: 512 bytes of the usual, 256 of its own)
@@ -335,7 +350,8 @@ const initWebGPU = async (s) => {
     const enc = device.createCommandEncoder();
     const c = fr.clear;
     const pass = enc.beginRenderPass({
-      colorAttachments: [{ view, clearValue: { r: c[0], g: c[1], b: c[2], a: 1 }, loadOp: "clear", storeOp: "store" }],
+      colorAttachments: [{ view: msaaOf(fmt, w, h).createView(), resolveTarget: view, clearValue: { r: c[0], g: c[1], b: c[2], a: 1 },
+                           loadOp: "clear", storeOp: "discard" }],
       depthStencilAttachment: { view: depth.createView(), depthClearValue: 1, depthLoadOp: "clear", depthStoreOp: "store" },
     });
     items.forEach((it, i) => {
