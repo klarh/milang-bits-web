@@ -9,7 +9,8 @@ is up to libraries like these, and others can sit beside them.
 
 Each library lives in its own directory and is imported as a `.mi`
 module. They use [milang-bits](https://github.com/klarh/milang-bits)'s
-`html` (pinned in `deps.mi`).
+`html` and `shader` (pinned in `deps.mi`). scene's shaders need milang 0.6.3
+or newer (0.6.4 compiles them much faster).
 
 | Library | Description |
 |---------|-------------|
