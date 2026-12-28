@@ -1,2 +1,4 @@
 -- Package dependencies (milang add, milang update)
 html = import' "github:klarh/milang-bits/html@v0.4.0" (sha256 = "7503b5cd144c5334185be4367af9fc902c62f6efb4711e451f9386f25c3254ba")
+-- (in development: the local milang-bits; pinned once it is tagged)
+shader = import "../milang-bits/shader/shader.mi"

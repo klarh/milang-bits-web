@@ -11,6 +11,10 @@
 // - scene.draw (id; frame): frame (camera; light; fog; clear; items).
 // - scene.frames, scene.pointer: as the canvas package's ("frame" and
 //   "pointer" messages).
+// An item with shade (wgsl; glsl; n; uniforms) is drawn with a fragment
+// stage of its own: mg_shade(Surface) from the shader package gives its
+// colour (vec3 or vec4: n), its uniforms (name; ty; val) are each frame's;
+// one pipeline (program) is made for each shader.
 // For tests: window.milangScene.pixel(id, x, y) draws the last frame again
 // and gives the pixel at x y (the canvas's units) as "r,g,b,a".
 const scenes = new Map();
@@ -89,8 +93,34 @@ const meshArrays = (d) => {
   return { pos, nor, col, idx };
 };
 
+// ── a shaded item's uniforms: their layout (WGSL's, for a uniform
+// buffer) and values ──
+const UTYPES = { float: ["f32", 4, 4, 1], int: ["i32", 4, 4, 1], vec2: ["vec2f", 8, 8, 2], vec3: ["vec3f", 16, 12, 3], vec4: ["vec4f", 16, 16, 4] };
+const shadeKey = (sh) => sh.wgsl + "|" + sh.n + "|" + sh.uniforms.map((u) => u.name + ":" + u.ty).join(",");
+const layoutOf = (sh) => {
+  let off = 0;
+  const fields = sh.uniforms.map((u) => {
+    const t = UTYPES[u.ty];
+    if (!t) throw new Error("scene: a uniform of type " + u.ty);
+    off = Math.ceil(off / t[1]) * t[1];
+    const f = { name: u.name, ty: u.ty, wgsl: t[0], off, n: t[3] };
+    off += t[2];
+    return f;
+  });
+  const size = Math.ceil(off / 16) * 16;
+  if (size > 256) throw new Error("scene: a shaded item's uniforms take more than 256 bytes");
+  return { fields, size };
+};
+const packInto = (f32, base, sh) => {
+  const i32 = new Int32Array(f32.buffer);
+  layoutOf(sh).fields.forEach((f, k) => {
+    const v = sh.uniforms[k].val, at = base + f.off / 4;
+    if (f.ty === "int") i32[at] = v; else if (f.n === 1) f32[at] = v; else f32.set(v, at);
+  });
+};
+
 // ── WebGPU ──
-const WGSL = `
+const WGSL_BASE = `
 struct U { mvp: mat4x4f, model: mat4x4f, color: vec4f, light: vec4f, lightColor: vec4f, fog: vec4f, fogRange: vec4f, eye: vec4f };
 @group(0) @binding(0) var<uniform> u: U;
 struct VO { @builtin(position) pos: vec4f, @location(0) n: vec3f, @location(1) c: vec4f, @location(2) w: vec3f };
@@ -102,18 +132,36 @@ struct VO { @builtin(position) pos: vec4f, @location(0) n: vec3f, @location(1) c
   o.w = (u.model * vec4f(p, 1.0)).xyz;
   return o;
 }
+fn mg_fog(c: vec3f, w: vec3f) -> vec3f {
+  var rgb = c;
+  if (u.fog.w > 0.5) {
+    let f = clamp((distance(w, u.eye.xyz) - u.fogRange.x) / max(u.fogRange.y - u.fogRange.x, 0.001), 0.0, 1.0);
+    rgb = mix(rgb, u.fog.rgb, f);
+  }
+  return rgb;
+}
+`;
+const WGSL = WGSL_BASE + `
 @fragment fn fs(i: VO) -> @location(0) vec4f {
   var rgb = i.c.rgb;
   if (u.light.w > 0.5) {
     let l = max(dot(normalize(i.n), -normalize(u.light.xyz)), 0.0);
     rgb = rgb * (vec3f(u.lightColor.w) + l * u.lightColor.rgb);
   }
-  if (u.fog.w > 0.5) {
-    let f = clamp((distance(i.w, u.eye.xyz) - u.fogRange.x) / max(u.fogRange.y - u.fogRange.x, 0.001), 0.0, 1.0);
-    rgb = mix(rgb, u.fog.rgb, f);
-  }
-  return vec4f(rgb, i.c.a);
+  return vec4f(mg_fog(rgb, i.w), i.c.a);
 }`;
+// (a shaded item's: its mg_shade, its uniforms in group 1)
+const wgslShaded = (sh) => {
+  const lay = layoutOf(sh);
+  const block = lay.fields.length ? "struct MgU { " + lay.fields.map((f) => "u_" + f.name + ": " + f.wgsl + ",").join(" ") + " }\n" +
+    "@group(1) @binding(0) var<uniform> mgu: MgU;\n" : "";
+  return WGSL_BASE + block + sh.wgsl + `
+@fragment fn fs(i: VO) -> @location(0) vec4f {
+  let s = Surface(i.w, normalize(i.n), i.c, u.eye.xyz, normalize(u.light.xyz), u.lightColor.rgb, u.lightColor.w);
+  let o = mg_shade(s);
+  return ` + (sh.n === 4 ? "vec4f(mg_fog(o.rgb, i.w), o.a);" : "vec4f(mg_fog(o, i.w), i.c.a);") + `
+}`;
+};
 
 const initWebGPU = async (s) => {
   if (!navigator.gpu) throw new Error("no WebGPU");
@@ -142,15 +190,28 @@ const initWebGPU = async (s) => {
   await Promise.race([device.queue.onSubmittedWorkDone(),
                       new Promise((_, no) => setTimeout(() => no(new Error("timed out")), 3000))])
     .catch((e) => { throw new Error("WebGPU canvas unusable: " + (e.message || e)); });
-  const module = device.createShaderModule({ code: WGSL });
+  const moduleOf = (code) => {
+    const m = device.createShaderModule({ code });
+    m.getCompilationInfo().then((info) => {
+      const errs = info.messages.filter((x) => x.type === "error");
+      if (errs.length) console.error("scene (webgpu): a shader: " + errs.map((x) => x.lineNum + ": " + x.message).join("; ") + "\n" + code);
+    });
+    return m;
+  };
+  const module = moduleOf(WGSL);
   const layout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
                                                             buffer: { type: "uniform", hasDynamicOffset: true } }] });
+  const layout1 = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT,
+                                                             buffer: { type: "uniform", hasDynamicOffset: true } }] });
   const pipelines = new Map();
-  const pipeline = (fmt) => {
-    if (!pipelines.has(fmt)) {
+  const pipeline = (fmt, sh) => {
+    const key = fmt + "|" + (sh ? shadeKey(sh) : "");
+    if (!pipelines.has(key)) {
       const vb = (loc) => ({ arrayStride: 12, attributes: [{ shaderLocation: loc, offset: 0, format: "float32x3" }] });
-      pipelines.set(fmt, device.createRenderPipeline({
-        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+      const module = sh ? moduleOf(wgslShaded(sh)) : moduleOf(WGSL);
+      const own = sh && sh.uniforms.length;
+      pipelines.set(key, device.createRenderPipeline({
+        layout: device.createPipelineLayout({ bindGroupLayouts: own ? [layout, layout1] : [layout] }),
         vertex: { module, entryPoint: "vs", buffers: [vb(0), vb(1), vb(2)] },
         fragment: { module, entryPoint: "fs", targets: [{ format: fmt, blend: {
           color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" },
@@ -159,9 +220,9 @@ const initWebGPU = async (s) => {
         depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" },
       }));
     }
-    return pipelines.get(fmt);
+    return pipelines.get(key);
   };
-  let ubuf = null, ubufSize = 0, bind = null, depth = null;
+  let ubuf = null, ubufSize = 0, bind = null, ubuf1 = null, bind1 = null, depth = null;
   const meshes = new Map();
   const buffer = (data, usage) => {
     const b = device.createBuffer({ size: Math.max(4, data.byteLength), usage: usage | GPUBufferUsage.COPY_DST });
@@ -180,20 +241,24 @@ const initWebGPU = async (s) => {
       ubufSize = Math.max(need, ubufSize * 2);
       ubuf = device.createBuffer({ size: ubufSize, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       bind = device.createBindGroup({ layout, entries: [{ binding: 0, resource: { buffer: ubuf, size: 256 } }] });
+      if (ubuf1) ubuf1.destroy();
+      ubuf1 = device.createBuffer({ size: ubufSize, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      bind1 = device.createBindGroup({ layout: layout1, entries: [{ binding: 0, resource: { buffer: ubuf1, size: 256 } }] });
     }
-    const vp = viewProjOf(fr, s.w / s.h, true), all = new Float32Array(items.length * 64);
-    items.forEach((it, i) => all.set(uniforms(fr, it, vp), i * 64));
-    if (items.length) device.queue.writeBuffer(ubuf, 0, all);
+    const vp = viewProjOf(fr, s.w / s.h, true), all = new Float32Array(items.length * 64), own = new Float32Array(items.length * 64);
+    items.forEach((it, i) => { all.set(uniforms(fr, it, vp), i * 64); if (it.shade) packInto(own, i * 64, it.shade); });
+    if (items.length) { device.queue.writeBuffer(ubuf, 0, all); device.queue.writeBuffer(ubuf1, 0, own); }
     const enc = device.createCommandEncoder();
     const c = fr.clear;
     const pass = enc.beginRenderPass({
       colorAttachments: [{ view, clearValue: { r: c[0], g: c[1], b: c[2], a: 1 }, loadOp: "clear", storeOp: "store" }],
       depthStencilAttachment: { view: depth.createView(), depthClearValue: 1, depthLoadOp: "clear", depthStoreOp: "store" },
     });
-    pass.setPipeline(pipeline(fmt));
     items.forEach((it, i) => {
       const m = meshes.get(it.mesh);
+      pass.setPipeline(pipeline(fmt, it.shade));
       pass.setBindGroup(0, bind, [i * 256]);
+      if (it.shade && it.shade.uniforms.length) pass.setBindGroup(1, bind1, [i * 256]);
       pass.setVertexBuffer(0, m.pos); pass.setVertexBuffer(1, m.nor); pass.setVertexBuffer(2, m.col);
       pass.setIndexBuffer(m.idx, "uint32");
       pass.drawIndexed(m.count);
@@ -237,22 +302,34 @@ void main() {
   gl_Position = u_mvp * vec4(p, 1.0);
   v_n = (u_model * vec4(n, 0.0)).xyz; v_c = vec4(c, 1.0) * u_color; v_w = (u_model * vec4(p, 1.0)).xyz;
 }`;
-const FS = `#version 300 es
+const FS_BASE = `#version 300 es
 precision highp float;
 in vec3 v_n; in vec4 v_c; in vec3 v_w;
 uniform vec4 u_light, u_lightColor, u_fog, u_fogRange, u_eye;
 out vec4 o;
+vec3 mg_fog(vec3 c) {
+  vec3 rgb = c;
+  if (u_fog.w > 0.5) {
+    float f = clamp((distance(v_w, u_eye.xyz) - u_fogRange.x) / max(u_fogRange.y - u_fogRange.x, 0.001), 0.0, 1.0);
+    rgb = mix(rgb, u_fog.rgb, f);
+  }
+  return rgb;
+}
+`;
+const FS = FS_BASE + `
 void main() {
   vec3 rgb = v_c.rgb;
   if (u_light.w > 0.5) {
     float l = max(dot(normalize(v_n), -normalize(u_light.xyz)), 0.0);
     rgb = rgb * (vec3(u_lightColor.w) + l * u_lightColor.rgb);
   }
-  if (u_fog.w > 0.5) {
-    float f = clamp((distance(v_w, u_eye.xyz) - u_fogRange.x) / max(u_fogRange.y - u_fogRange.x, 0.001), 0.0, 1.0);
-    rgb = mix(rgb, u_fog.rgb, f);
-  }
-  o = vec4(rgb, v_c.a);
+  o = vec4(mg_fog(rgb), v_c.a);
+}`;
+// (a shaded item's: its uniforms, mgu_ names, and mg_shade)
+const fsShaded = (sh) => FS_BASE + sh.uniforms.map((u) => "uniform " + u.ty + " mgu_" + u.name + ";\n").join("") + sh.glsl + `
+void main() {
+  Surface s = Surface(v_w, normalize(v_n), v_c, u_eye.xyz, normalize(u_light.xyz), u_lightColor.rgb, u_lightColor.w);
+  ` + (sh.n === 4 ? "vec4 c = mg_shade(s); o = vec4(mg_fog(c.rgb), c.a);" : "o = vec4(mg_fog(mg_shade(s)), v_c.a);") + `
 }`;
 
 const initWebGL2 = (s) => {
@@ -263,11 +340,28 @@ const initWebGL2 = (s) => {
     if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(x));
     return x;
   };
-  const prog = gl.createProgram();
-  gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(prog);
-  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
-  const loc = {};
-  for (const n of ["mvp", "model", "color", "light", "lightColor", "fog", "fogRange", "eye"]) loc[n] = gl.getUniformLocation(prog, "u_" + n);
+  const programOf = (fs, own) => {
+    const prog = gl.createProgram();
+    gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+    const loc = {}, mine = {};
+    for (const n of ["mvp", "model", "color", "light", "lightColor", "fog", "fogRange", "eye"]) loc[n] = gl.getUniformLocation(prog, "u_" + n);
+    for (const u of own) mine[u.name] = gl.getUniformLocation(prog, "mgu_" + u.name);
+    return { prog, loc, mine };
+  };
+  const plain = programOf(FS, []);
+  const programs = new Map();
+  const programFor = (shade) => {
+    if (!shade) return plain;
+    const key = shadeKey(shade);
+    if (!programs.has(key)) {
+      let p = null;
+      try { p = programOf(fsShaded(shade), shade.uniforms); }
+      catch (e) { console.error("scene (webgl2): a shader: " + (e.message || e) + "\n" + fsShaded(shade)); }
+      programs.set(key, p);
+    }
+    return programs.get(key) || plain;
+  };
   const meshes = new Map();
   const render = (fr) => {
     const c = fr.clear;
@@ -276,11 +370,17 @@ const initWebGL2 = (s) => {
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LESS);
     gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    gl.useProgram(prog);
     const vp = viewProjOf(fr, s.w / s.h, false);
     for (const it of fr.items) {
       const m = meshes.get(it.mesh);
       if (!m) continue;
+      const P = programFor(it.shade), loc = P.loc;
+      gl.useProgram(P.prog);
+      if (it.shade && P !== plain) for (const v of it.shade.uniforms) {
+        const l = P.mine[v.name];
+        if (v.ty === "int") gl.uniform1i(l, v.val); else if (v.ty === "float") gl.uniform1f(l, v.val);
+        else gl["uniform" + v.ty.slice(3) + "fv"](l, v.val);
+      }
       const u = uniforms(fr, it, vp);
       gl.uniformMatrix4fv(loc.mvp, false, u.subarray(0, 16)); gl.uniformMatrix4fv(loc.model, false, u.subarray(16, 32));
       gl.uniform4fv(loc.color, u.subarray(32, 36)); gl.uniform4fv(loc.light, u.subarray(36, 40));

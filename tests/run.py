@@ -102,6 +102,14 @@ CASES = [
          steps=['(document.getElementById("log")?.textContent ?? "").startsWith("ready:")', scene_px_is(100, 50, '255,0,0,255'),
                 scene_px_is(75, 33, '0,255,0,255'), scene_px_is(5, 95, '0,0,255,255')],
          final='document.getElementById("log").textContent', want='ready:webgl2:'),
+    dict(name='shaded-webgpu', file='tests/programs/shaded.mi', threads=['none'], query='?arg=webgpu', gpu=True, skip='ready:none',
+         steps=['(document.getElementById("log")?.textContent ?? "").startsWith("ready:")', scene_px_is(90, 50, '51,153,0,255'),
+                scene_px_is(110, 50, '51,153,255,255'), scene_px_is(35, 50, '153,153,0,255'), scene_px_is(165, 50, '153,153,153,255')],
+         final='document.getElementById("log").textContent', want='ready:webgpu:'),
+    dict(name='shaded-webgl2', file='tests/programs/shaded.mi', threads=['none', 'async'], query='?arg=webgl2',
+         steps=['(document.getElementById("log")?.textContent ?? "").startsWith("ready:")', scene_px_is(90, 50, '51,153,0,255'),
+                scene_px_is(110, 50, '51,153,255,255'), scene_px_is(35, 50, '153,153,0,255'), scene_px_is(165, 50, '153,153,153,255')],
+         final='document.getElementById("log").textContent', want='ready:webgl2:'),
     dict(name='canvas', file='tests/programs/canvas.mi', threads=['none', 'async'],
          steps=[px(20, 20) + ' === "255,0,0,255"', px(50, 20) + ' === "0,0,0,255"', px(85, 10) + ' === "128,128,128,255"',
                 key('keydown', 'ArrowLeft'), px(50, 20) + ' === "0,255,0,255"',
@@ -161,9 +169,9 @@ with tempfile.TemporaryDirectory() as out:
             except Exception:
                 failures.append(label + ': ' + p.stdout + p.stderr)
                 continue
-            if c.get('skip') and str(r['final']).startswith(c['skip']):
+            if c.get('skip') and str(r.get('final')).startswith(c['skip']):
                 print('SKIP: %s (%s)' % (label, r['final']))
-            elif not r['done'] or r['final'] != c['want'] or r['errors']:
+            elif not r.get('done') or r.get('final') != c['want'] or r.get('errors'):
                 failures.append('%s: %s' % (label, json.dumps(r)))
             else:
                 print('PASS: ' + label)

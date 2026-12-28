@@ -1,0 +1,33 @@
+-- scene: items shaded by functions of their own (the shader package): one
+-- split by x with a value from outside (a uniform), one by a loop, one
+-- lit as scene.lit lights; with the backend the page's argument asks for
+scene = import "../../scene/scene.mi"
+
+-- 0.2 red, g from outside, blue on the right half (x > 0)
+split g s = (r = 0.2; g = g; b = if (s.pos.x > 0.0) 1.0 0.0)
+-- 0.2 three times, in a loop
+summed s =
+  go i acc = if (i >= 3) acc (go (i + 1) (acc + 0.2))
+  v = go 0 0.0
+  (r = v; g = v; b = 0.0)
+white s = scene.lit s (r = 1.0; g = 1.0; b = 1.0)
+
+view g = scene.frame (scene.camera [0.0, 0.0, 5.0] [0.0, 0.0, 0.0]) \
+  [scene.item "box" |> scene.scaled 2.0 |> scene.shaded (split g) \
+  , scene.item "box" |> scene.at (0.0 - 3.0) 0.0 0.0 |> scene.shaded summed \
+  , scene.item "box" |> scene.at 3.0 0.0 0.0 |> scene.shaded white] \
+  <- (clear = [0.0, 0.0, 0.0]; light = scene.light [0.0, 0.0, 0.0 - 1.0] [0.4, 0.4, 0.4] 0.2)
+
+step g world n msg =
+  _ = if (scene.isReady msg) (world.page.set (id = "log"; html = "ready:" + msg.data.backend + ":" + msg.data.error)) (Ok 0)
+  _ = if (scene.isFrame msg) (scene.draw world "s" (view g)) (Ok 0)
+  n + 1
+
+main world =
+  backend = default "auto" (world.argv |> (\a -> if (len a > 1) (Just (a.tail).head) Nothing))
+  -- (0.6, known only when the program runs)
+  g = 0.3 * float (len world.argv)
+  _ = scene.open world (id = "s"; width = 200; height = 100; fit = "none"; backend = backend)
+  _ = scene.mesh world "s" "box" (scene.box 1.0 1.0 1.0)
+  _ = scene.frames world "s" "tick"
+  world.page.serve (state = 0; step = step g)

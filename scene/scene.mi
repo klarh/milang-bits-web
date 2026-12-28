@@ -28,6 +28,7 @@
 -- type; x; y; buttons; pointerId) in the canvas's units.
 
 _page = import' "scene.h" (())
+{shader} = import "../deps.mi"
 _m = import "std/math"
 _l = import "std/list"
 
@@ -55,6 +56,44 @@ scaled3 sx sy sz it = it <- (scale = [sx, sy, sz])
 colored r g b it = it <- (color = [r, g, b, 1.0])
 coloredA r g b a it = it <- (color = [r, g, b, a])
 unlit it = it <- (lit = False)
+
+-- ── Shading ─────────────────────────────────────────────────────
+
+-- An item's surface can be computed by a milang function of its own:
+-- shaded f item draws item with f s as the colour of each of its points
+-- (pixels), r g b (a) from 0 to 1, of s, what is known there:
+--
+--   pos         where the point is (x y z, in the scene)
+--   normal      the surface's direction there (x y z, unit length)
+--   color       the item's colour times its vertices' (r g b a)
+--   eye         where the camera is (x y z)
+--   lightDir    the direction the light shines along (x y z, unit length)
+--   lightColor  the light's colour (r g b)
+--   ambient     the ambient light (0 to 1)
+--
+-- f runs on the GPU: it is translated into WGSL or GLSL (the shader
+-- package), so it computes with numbers, vectors (records x y z, or
+-- r g b) and records of them, with lets, ifs and helpers; values it uses
+-- from outside (the time, say) are sent with each frame. Fog is applied
+-- after it. lit s rgb lights a colour as an item is lit without f:
+--
+--   stripes s = scene.lit s (if (m.sin (s.pos.y * 12.0) > 0.0) (r = 1.0; g = 0.8; b = 0.2) (r = 0.3; g = 0.1; b = 0.1))
+--   scene.item "ring" |> scene.shaded stripes
+
+surface = shader.struct "Surface" [shader.field "pos" (shader.vec 3), shader.field "normal" (shader.vec 3), \
+  shader.field "color" (shader.vec 4), shader.field "eye" (shader.vec 3), shader.field "lightDir" (shader.vec 3), \
+  shader.field "lightColor" (shader.vec 3), shader.field "ambient" shader.f32]
+shaded f it = it <- (shade = _shadeOf (shader.compile "mg_shade" [surface] f))
+_shadeOf c = if (tag c.result /= "TV" || c.result.n < 3) (error "scene: a shaded item's function gives a colour: r g b, or r g b a") \
+  (wgsl = c.wgsl; glsl = c.glsl; n = c.result.n \
+   ; uniforms = map (\u -> (name = shader.safe u.name; ty = shader.typeName "glsl" u.ty; val = u.val)) c.uniforms)
+
+-- | A colour (r g b) lit at s as an unshaded item is: the ambient light,
+-- and the light where the surface faces it
+lit s rgb =
+  d = 0.0 - (s.normal.x * s.lightDir.x + s.normal.y * s.lightDir.y + s.normal.z * s.lightDir.z)
+  k = if (d > 0.0) d 0.0
+  (r = rgb.r * (s.ambient + k * s.lightColor.r); g = rgb.g * (s.ambient + k * s.lightColor.g); b = rgb.b * (s.ambient + k * s.lightColor.b))
 
 -- ── Meshes ──────────────────────────────────────────────────────
 
