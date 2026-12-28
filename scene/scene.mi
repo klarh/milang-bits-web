@@ -87,7 +87,9 @@ _surfaceStd = [shader.field "pos" (shader.vec 3), shader.field "normal" (shader.
   shader.field "color" (shader.vec 4), shader.field "eye" (shader.vec 3), shader.field "lightDir" (shader.vec 3), \
   shader.field "lightColor" (shader.vec 3), shader.field "ambient" shader.f32]
 surface = shader.struct "Surface" _surfaceStd
-shaded f it = it <- (shade = _shadeOf (_extrasOf it) (shader.compileWith (prefix = "f") "mg_shade" [_surfaceWith (_extrasOf it)] f))
+shaded f it =
+  extras = _extrasOf it
+  it <- (shade = _shadeOf extras (shader.compileWith (prefix = "f") "mg_shade" [_surfaceWith extras] f))
 _surfaceWith extras = shader.struct "Surface" (concat _surfaceStd (map (\e -> shader.field e.name e.t) extras))
 _extrasOf it = getField it "vert" ->
   Just {val = v} = filter (\o -> not o.std) v.outs
