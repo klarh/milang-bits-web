@@ -1,0 +1,18 @@
+-- address: the query read (a, and c missing), then replaced, then the
+-- address copied
+address = import "../../address/address.mi"
+
+step world n msg =
+  _ = if (address.isAddress msg) (_got world msg.data) (Ok 0)
+  _ = if (address.isCopied msg) (world.page.set (id = "copied"; html = msg.data.name)) (Ok 0)
+  n + 1
+_got world d =
+  a = default "-" (address.param d.query "a")
+  c = default "-" (address.param d.query "c")
+  _ = world.page.set (id = "log"; html = d.name + ":" + a + ":" + c + ":" + toString (len d.query))
+  _ = address.setQuery world [(key = "b"; value = "x y"), (key = "n"; value = a)]
+  address.copy world "copy"
+
+main world =
+  _ = address.read world "start"
+  world.page.serve (state = 0; step = step)

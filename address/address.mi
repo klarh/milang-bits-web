@@ -1,0 +1,34 @@
+-- address: the page's address (--target web): its query read, kept, and
+-- the address copied
+--
+--   address = import "address/address.mi"
+--   _ = address.read world "start"
+--   ... in update: (kind = "address"; data = (name; href; query))
+--   n = default 10 (toInt (default "" (address.param msg.data.query "n")))
+--   _ = address.setQuery world [(key = "n"; value = toString n)]
+--
+-- read asks for the address: an "address" message answers, (name; href;
+-- query), query the query's parameters in order, each (key; value)
+-- (decoded). setQuery makes a list of them the address's query, in place:
+-- no reload and no new history entry, so the address is always a link to
+-- what the page shows (browsers limit how often an address may change, so
+-- set it when what it says changes, not each frame). copy puts the
+-- address on the clipboard: an "address.copied" message answers, (name;
+-- ok).
+
+_page = import' "address.h" (())
+_l = import "std/list"
+
+-- | Ask for the address: an "address" message (name; href; query) answers
+read world name = world.page.send (kind = "address.read"; data = (name = name))
+-- | Whether a message is the address
+isAddress msg = msg.kind == "address"
+-- | The value of a query's key k (its first), if it has one
+param query k = _l.at (map (\p -> p.value) (filter (\p -> p.key == k) query)) 0
+-- | Make pairs (key; value) the address's query, in place
+setQuery world pairs = world.page.send (kind = "address.set"; data = (query = pairs))
+-- | Put the address on the clipboard: an "address.copied" message (name;
+-- ok) answers
+copy world name = world.page.send (kind = "address.copy"; data = (name = name))
+-- | Whether a message is a copy's answer
+isCopied msg = msg.kind == "address.copied"

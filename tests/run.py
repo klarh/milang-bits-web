@@ -85,6 +85,10 @@ CASES = [
          steps=['!!document.querySelector("input[type=checkbox]")', click('input[type=checkbox]'),
                 text_is('#app', 'agreed True, argv 1')],
          final='document.getElementById("app").textContent', want='agreed True, argv 1'),
+    # address: the query read, replaced in place, and the address copied
+    dict(name='address', file='tests/programs/address.mi', threads=['none'], query='?a=1%202&z=9',
+         steps=[text_is('#log', 'start:1 2:-:2'), 'window.location.search === "?b=x+y&n=1+2"', '!!document.getElementById("copied")'],
+         final='document.getElementById("log").textContent + "|" + window.location.search', want='start:1 2:-:2|?b=x+y&n=1+2'),
     dict(name='listen', file='tests/programs/listen.mi', threads=['none'],
          steps=['!!document.getElementById("p")',
                 run_js('document.getElementById("p").dispatchEvent(new MouseEvent("mouseover", {bubbles: true}))'),
