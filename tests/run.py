@@ -136,16 +136,6 @@ CASES = [
                 pointer('pointerdown', 70, 30), px(70, 30) + ' === "0,0,255,255"',
                 '(document.getElementById("log")?.textContent ?? "").endsWith("frames:many")'],
          final='document.getElementById("log").textContent', want='held:;ptr:70,30;frames:many'),
-    # the games: they start, take a key, and draw
-    dict(name='game-lantern', file='games/lantern/lantern.mi', threads=['none'],
-         steps=['!!document.getElementById("lantern")', key('keydown', 'Space'), key('keyup', 'Space'),
-                px(20, 19, 'lantern') + ' === "233,182,90,255"', key('keydown', 'ArrowRight')],
-         final=px(20, 19, 'lantern'), want='233,182,90,255'),
-    dict(name='game-flyer', file='games/flyer/flyer.mi', threads=['none'],
-         steps=['/ webgl2| webgpu/.test(document.getElementById("app")?.textContent ?? "")', key('keydown', 'Space'),
-                '(document.getElementById("app")?.textContent ?? "").includes("rings 0")',
-                '(async () => (await window.milangScene.pixel("sky", 320, 20)) === "158,194,235,255")()'],
-         final='document.getElementById("app").textContent.split(" · ")[0]', want='rings 0'),
 ]
 
 class Handler(http.server.SimpleHTTPRequestHandler):

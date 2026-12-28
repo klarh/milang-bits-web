@@ -42,26 +42,11 @@ main world = loom.run world (init = loom.pure 0; update = update; view = view)
 milang compile --target web counter.mi -o counter.html   # then serve the directory over HTTP
 ```
 
-## Games
-
-Two small games, each a loom program: frames, keys and pointers come in as
-messages, and a frame's drawing goes out as an effect.
-
-- **[Lantern](games/lantern/)** (canvas): find the way out of a dark maze
-  before the lantern's oil runs dry; oil cans wait in dead ends. Arrow keys
-  or WASD, or hold the pointer toward a way.
-- **[Ring flyer](games/flyer/)** (scene): glide down an endless valley
-  through gold rings; three missed, or the ground, end the flight. Arrow
-  keys or WASD, or hold the pointer.
-
-```bash
-milang compile --target web games/lantern/lantern.mi -o lantern.html
-```
-
 ## Demos
 
-Demos built on these libraries (molecular dynamics on the GPU, and more)
-live in [milang-web-demos](https://github.com/klarh/milang-web-demos).
+Demos and games built on these libraries (molecular dynamics on the GPU,
+a maze by lantern light, a flight through rings) live in
+[milang-web-demos](https://github.com/klarh/milang-web-demos).
 
 ## Tests
 
