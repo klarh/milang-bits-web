@@ -248,7 +248,9 @@ const initWebGPU = async (s) => {
     adapter = await navigator.gpu.requestAdapter();
   }
   if (!adapter) throw new Error("no WebGPU adapter");
-  const device = await adapter.requestDevice();
+  // (buffers as large as the adapter allows, not the defaults' 128 MB)
+  const device = await adapter.requestDevice({ requiredLimits: {
+    maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize, maxBufferSize: adapter.limits.maxBufferSize } });
   device.addEventListener("uncapturederror", (e) => console.error("scene (webgpu): " + e.error.message));
   device.lost.then((info) => { if (info.reason !== "destroyed") console.error("scene (webgpu): device lost: " + info.message); });
   const ctx = s.el.getContext("webgpu");
@@ -373,6 +375,9 @@ const initWebGPU = async (s) => {
   const STORE = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST | GPUBufferUsage.VERTEX;
   const keep = (name, L, n, data) => {
     const old = bufs.get(name), stride = strideOf(L), size = Math.max(16, n * stride);
+    if (size > device.limits.maxStorageBufferBindingSize || size > device.limits.maxBufferSize)
+      throw new Error("scene: buffer " + name + " would be " + size + " bytes, more than this device's " +
+        Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize));
     let buf = old && old.buf.size === size ? old.buf : null;
     if (!buf) { if (old) old.buf.destroy(); buf = device.createBuffer({ size, usage: STORE }); }
     if (data) device.queue.writeBuffer(buf, 0, data);
@@ -385,9 +390,11 @@ const initWebGPU = async (s) => {
       "@group(0) @binding(" + k.ins.length + ") var<storage, read_write> mg_out: array<" + k.outTy + ">;\n" +
       (own.fields.length ? "struct MgU { " + own.fields.map((f) => "u_" + f.name + ": " + f.wgsl + ",").join(" ") + " }\n" +
         "@group(0) @binding(" + last + ") var<uniform> mgu: MgU;\n" : "") + k.wgsl + `
-@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) g: vec3u) {
-  if (g.x >= arrayLength(&mg_out)) { return; }
-  mg_out[g.x] = mg_kernel(i32(g.x));
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(num_workgroups) nw: vec3u) {
+  let i = g.x + g.y * nw.x * 64u;
+  if (i >= arrayLength(&mg_out)) { return; }` + k.ins.map((b) => `
+  _ = arrayLength(&mgb_` + b.id + `);`).join("") + `
+  mg_out[i] = mg_kernel(i32(i));
 }`;
   };
   const kernelOf = (k) => {
@@ -416,7 +423,11 @@ const initWebGPU = async (s) => {
     const enc = device.createCommandEncoder(), pass = enc.beginComputePass();
     pass.setPipeline(pipe);
     pass.setBindGroup(0, device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries }));
-    pass.dispatchWorkgroups(Math.ceil(d.n / 64));
+    // (past maxComputeWorkgroupsPerDimension workgroups, rows of them)
+    const groups = Math.ceil(d.n / 64), maxG = device.limits.maxComputeWorkgroupsPerDimension;
+    const gx = Math.min(groups, maxG), gy = Math.ceil(groups / gx);
+    if (gy > maxG) throw new Error("scene.run: " + d.n + " elements are more than a dispatch can have");
+    pass.dispatchWorkgroups(gx, gy);
     pass.end();
     device.queue.submit([enc.finish()]);
     if (ub) ub.destroy();
