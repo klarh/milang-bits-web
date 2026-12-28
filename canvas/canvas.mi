@@ -1,0 +1,117 @@
+-- canvas: 2-D drawing as values (--target web)
+--
+--   canvas = import "canvas/canvas.mi"
+--   main world =
+--     _ = canvas.open world (id = "c"; width = 320; height = 200)
+--     _ = canvas.draw world "c" [canvas.clear "#112",
+--       canvas.fill "#fc4" (canvas.circle 160.0 100.0 20.0),
+--       canvas.text "#fff" 10.0 16.0 "hello"]
+--     ...
+--
+-- A frame's drawing is a list of operations, drawn in order on a canvas
+-- the page makes (open): fill and stroke a shape (rect, roundRect,
+-- circle, ellipse, arc, line, poly), text, image (by URL; drawn once it
+-- has loaded), clear; and groups of them translated, rotated, scaled,
+-- faded (alpha), blended (blend "lighter", "multiply", "destination-out"
+-- ...: the canvas's composite operations), clipped to a shape, or with a
+-- shadow. Paints are colours (CSS: "#fc4", "rgba(0,0,0,0.5)") or
+-- gradients, linear and radial, of stops. Coordinates are the canvas's
+-- own (its width and height), however large it is on the screen.
+--
+-- Input comes as page messages, to page.serve, loom or a mailbox:
+--
+--   frames world id name: a (kind = "frame"; data = (name; t; dt)) before
+--   each repaint, t and dt in seconds; the next comes only after the
+--   program has drawn (or skipped), so a slow program gets fewer frames.
+--   pointer world id name: (kind = "pointer"; data = (name; type; x; y;
+--   buttons; pointerId)), type "pointerdown", "pointermove" (one a
+--   repaint), "pointerup" or "pointercancel"; x and y in the canvas's
+--   units. Mouse, pen and touch alike.
+--
+-- Keys: see the keys package.
+
+_page = import' "canvas.h" (())
+
+-- ── Operations ──────────────────────────────────────────────────
+
+CanvasOp = {Clear color; Fill paint shape; Stroke paint width shape; Text paint font align x y text \
+  ; Image src x y w h; Group ops; Translate x y ops; Rotate angle ops; Scale sx sy ops \
+  ; Alpha alpha ops; Blend mode ops; Clip shape ops; Shadow color blur dx dy ops}
+CanvasShape = {Rect x y w h; RoundRect x y w h r; Circle x y r; Ellipse x y rx ry; Arc x y r a0 a1 \
+  ; Line x1 y1 x2 y2; Poly closed points}
+CanvasPaint = {Color css; Linear x0 y0 x1 y1 stops; Radial x0 y0 r0 x1 y1 r1 stops}
+CanvasStop = {Stop at color}
+
+-- | The whole canvas in a colour ("" makes it transparent)
+clear color = Clear color
+-- | A shape filled with a colour (or, fillWith, a paint)
+fill color shape = Fill (Color color) shape
+fillWith paint shape = Fill paint shape
+-- | A shape's outline, width wide
+stroke color width shape = Stroke (Color color) width shape
+strokeWith paint width shape = Stroke paint width shape
+-- | Text at x y (y its middle), 16px sans-serif from its left
+text color x y s = Text (Color color) "16px sans-serif" "left" x y s
+-- | Text with options: font (CSS: "bold 24px serif"), color, align
+-- ("left", "center", "right")
+textWith o x y s = Text (Color (default "#fff" (getField o "color"))) (default "16px sans-serif" (getField o "font")) \
+  (default "left" (getField o "align")) x y s
+-- | An image, by URL, in the rectangle x y w h
+image src x y w h = Image src x y w h
+
+-- | Operations as one; moved, turned (radians, about 0 0), scaled, faded,
+-- blended, clipped, or shadowed
+group ops = Group ops
+translate x y ops = Translate x y ops
+rotate angle ops = Rotate angle ops
+scale sx sy ops = Scale sx sy ops
+alpha a ops = Alpha a ops
+blend mode ops = Blend mode ops
+clip shape ops = Clip shape ops
+shadow color blur ops = Shadow color blur 0.0 0.0 ops
+
+-- | Shapes
+rect x y w h = Rect x y w h
+roundRect x y w h r = RoundRect x y w h r
+circle x y r = Circle x y r
+ellipse x y rx ry = Ellipse x y rx ry
+arc x y r a0 a1 = Arc x y r a0 a1
+line x1 y1 x2 y2 = Line x1 y1 x2 y2
+-- | A polygon (closed) or polyline (not) through [x0, y0, x1, y1, ...]
+poly points = Poly True points
+polyline points = Poly False points
+
+-- | Gradients: from x0 y0 to x1 y1; between circles; their stops, at 0 to 1
+linear x0 y0 x1 y1 stops = Linear x0 y0 x1 y1 stops
+radial x0 y0 r0 x1 y1 r1 stops = Radial x0 y0 r0 x1 y1 r1 stops
+stop at color = Stop at color
+-- | A colour as CSS, from 0-255 red, green, blue and 0-1 alpha
+rgba r g b a = "rgba(" + toString r + "," + toString g + "," + toString b + "," + toString a + ")"
+
+-- ── The page ────────────────────────────────────────────────────
+
+-- | The canvas id, width x height in its own units, made in the element
+-- parent (milang-page, or the body, unless given); fit "contain" (unless
+-- "none") scales it to fit the page; background, a CSS colour behind it
+open world spec = world.page.send (kind = "canvas.open"; data = (id = spec.id; width = spec.width; height = spec.height \
+  ; parent = default "" (getField spec "parent"); fit = default "contain" (getField spec "fit") \
+  ; background = default "" (getField spec "background")))
+
+-- | A frame: the operations, drawn from scratch
+draw world id ops = world.page.send (kind = "canvas.draw"; data = (id = id; ops = ops))
+-- | No drawing this frame (the next frame message comes)
+skip world id = world.page.send (kind = "canvas.skip"; data = (id = id))
+-- | An effect drawing ops (for loom's update)
+drawing id ops w =
+  _ = draw w id ops
+  Nothing
+
+-- | Frame messages, name, from now on (frames), or no more (stopFrames)
+frames world id name = world.page.send (kind = "canvas.frames"; data = (id = id; name = name; on = True))
+stopFrames world id = world.page.send (kind = "canvas.frames"; data = (id = id; name = ""; on = False))
+-- | Pointer messages, name, from the canvas
+pointer world id name = world.page.send (kind = "canvas.pointer"; data = (id = id; name = name))
+
+-- | Whether a message is a frame's, or a pointer's
+isFrame msg = msg.kind == "frame"
+isPointer msg = msg.kind == "pointer"

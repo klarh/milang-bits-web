@@ -1,0 +1,44 @@
+-- keys: which keys are held, for games (--target web)
+--
+--   keys = import "keys/keys.mi"
+--   _ = keys.listen world "keys"
+--   ... in update: held = keys.update model.held msg
+--   dx = keys.axis held ["ArrowLeft", "KeyA"] ["ArrowRight", "KeyD"]
+--
+-- listen sends the page's key presses and releases as messages, (kind =
+-- "key"; data = (name; type; code; key)): type "down" or "up", code the
+-- key's place ("KeyW", "ArrowLeft", "Space", "Enter": the same on any
+-- keyboard layout), key what it types. Held keys do not repeat, and all
+-- are released when the window loses focus. The arrows and space do not
+-- scroll the page (listenWith: prevent, the codes not to let through).
+--
+-- A set of held keys is a value: empty, update with each message (other
+-- messages leave it), and ask it: down, anyDown, axis. pressed tells
+-- whether a message is a key going down (for one-time actions).
+
+_page = import' "keys.h" (())
+
+-- | Key messages, name, from now on
+listen world name = listenWith world (name = name; prevent = _gameKeys)
+-- | With options: name, and prevent (the codes the page does not get)
+listenWith world o = world.page.send (kind = "keys.listen"; data = (name = o.name; prevent = default _gameKeys (getField o "prevent")))
+_gameKeys = ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"]
+-- | No more key messages
+stop world = world.page.send (kind = "keys.stop"; data = (name = ""))
+
+-- | Whether a message is a key's
+isKey msg = msg.kind == "key"
+-- | Whether a message is code going down (any code, for "")
+pressed msg code = isKey msg && msg.data.type == "down" && (code == "" || msg.data.code == code)
+
+-- | No keys held
+empty = []
+-- | The keys held after a message
+update held msg = if (not (isKey msg)) held (_change held msg.data.type msg.data.code)
+_change held ty code = if (ty == "down") (if (down held code) held (Cons code held)) \
+  (filter (\c -> c /= code) held)
+-- | Whether code is held; any of codes
+down held code = any (\c -> c == code) held
+anyDown held codes = any (\c -> down held c) codes
+-- | -1.0, 0.0 or 1.0: one of neg held, or one of pos, or both or neither
+axis held neg pos = (if (anyDown held pos) 1.0 0.0) - (if (anyDown held neg) 1.0 0.0)

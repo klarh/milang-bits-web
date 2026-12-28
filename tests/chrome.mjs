@@ -4,17 +4,24 @@
 // CASE.json: { steps: [JS expressions, each run until it gives true, in
 // order], final: a JS expression, its value the result, seconds }.
 // Printed: { done: all steps ran, final, errors: what the page and its
-// workers threw or logged as errors }.
+// workers threw or logged as errors }. An expression may give a promise.
+// WebGL2 is SwiftShader's (software), so no GPU is needed; WebGPU needs
+// the machine's (gpu).
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const [url, caseFile] = process.argv.slice(2);
+// (node chrome.mjs URL CASE.json gpu: on the machine's GPU (Vulkan), for
+// WebGPU, which SwiftShader's canvases do not keep working)
+const [url, caseFile, mode] = process.argv.slice(2);
+const gpuFlags = mode === "gpu"
+  ? ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=vulkan", "--disable-vulkan-surface"]
+  : ["--enable-unsafe-swiftshader", "--enable-unsafe-webgpu", "--use-webgpu-adapter=swiftshader"];
 const c = JSON.parse(readFileSync(caseFile, "utf8"));
 const profile = mkdtempSync(join(tmpdir(), "milang-chrome-"));
 const chrome = spawn(process.env.CHROME || "google-chrome-stable",
-  ["--headless=new", "--disable-gpu", "--no-first-run", "--user-data-dir=" + profile,
+  ["--headless=new", ...gpuFlags, "--no-first-run", "--user-data-dir=" + profile,
    "--remote-debugging-port=0", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
 const quit = (code) => { chrome.kill(); setTimeout(() => { rmSync(profile, { recursive: true, force: true }); process.exit(code); }, 300); };
 
@@ -45,7 +52,7 @@ ws.onmessage = (e) => {
   }
 };
 const send = (method, params = {}) => new Promise((r) => { const i = ++id; pending.set(i, r); raw({ id: i, method, params }); });
-const evaluate = async (expression) => (await send("Runtime.evaluate", { expression, returnByValue: true })).result.value;
+const evaluate = async (expression) => (await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result.value;
 
 await send("Runtime.enable");
 await send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });

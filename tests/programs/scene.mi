@@ -1,0 +1,22 @@
+-- scene: a red box ahead (unlit), a white one far off in green fog, on
+-- blue; with the backend the page's argument asks for
+scene = import "../../scene/scene.mi"
+
+view = scene.frame (scene.camera [0.0, 0.0, 5.0] [0.0, 0.0, 0.0]) \
+  [scene.item "box" |> scene.colored 1.0 0.0 0.0 |> scene.unlit |> scene.scaled 2.0 \
+  , scene.item "box" |> scene.at (0.0 - 60.0) 40.0 (0.0 - 200.0) |> scene.scaled 20.0 |> scene.unlit \
+  , scene.item "ring" |> scene.at 3.0 0.0 0.0 |> scene.colored 0.2 0.8 0.3] \
+  <- (clear = [0.0, 0.0, 1.0]; fog = scene.fog [0.0, 1.0, 0.0] 10.0 50.0)
+
+step world n msg =
+  _ = if (scene.isReady msg) (world.page.set (id = "log"; html = "ready:" + msg.data.backend + ":" + msg.data.error)) (Ok 0)
+  _ = if (scene.isFrame msg) (scene.draw world "s" view) (Ok 0)
+  n + 1
+
+main world =
+  backend = default "auto" (world.argv |> (\a -> if (len a > 1) (Just (a.tail).head) Nothing))
+  _ = scene.open world (id = "s"; width = 200; height = 100; fit = "none"; backend = backend)
+  _ = scene.mesh world "s" "box" (scene.box 1.0 1.0 1.0)
+  _ = scene.mesh world "s" "ring" (scene.torus 0.6 0.2 24 10)
+  _ = scene.frames world "s" "tick"
+  world.page.serve (state = 0; step = step)

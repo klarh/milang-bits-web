@@ -1,0 +1,415 @@
+// scene (milang-bits-web): 3-D scenes as values, drawn with WebGPU where
+// the browser has it and WebGL2 otherwise (or as scene.open's backend
+// asks). Meshes are sent once; each frame sends what to draw: a camera, a
+// light, fog and items (a mesh with a place, turn, scale and colour).
+//
+// - scene.open (id; width; height; parent; fit; backend): the canvas, made
+//   if there is none; when its backend is ready, a "scene.ready" message
+//   (id; backend; error): backend "webgpu", "webgl2" or "none".
+// - scene.mesh (id; name; positions; normals; colors; indices): flat
+//   lists, xyz (rgb) a vertex; no normals: computed; no colours: white.
+// - scene.draw (id; frame): frame (camera; light; fog; clear; items).
+// - scene.frames, scene.pointer: as the canvas package's ("frame" and
+//   "pointer" messages).
+// For tests: window.milangScene.pixel(id, x, y) draws the last frame again
+// and gives the pixel at x y (the canvas's units) as "r,g,b,a".
+const scenes = new Map();
+const parentOf = (p) => (p && document.getElementById(p)) || document.getElementById("milang-page") || document.body;
+
+// ── matrices (column-major) ──
+const mul = (a, b) => {
+  const o = new Float32Array(16);
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) {
+    let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k]; o[c * 4 + r] = s;
+  }
+  return o;
+};
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const norm = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+const lookAt = (eye, target, up) => {
+  const z = norm(sub(eye, target)), x = norm(cross(up, z)), y = cross(z, x);
+  return new Float32Array([x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -dot(x, eye), -dot(y, eye), -dot(z, eye), 1]);
+};
+// (depth 0 to 1 for WebGPU, -1 to 1 for WebGL)
+const perspective = (fovDeg, aspect, near, far, zeroToOne) => {
+  const f = 1 / Math.tan((fovDeg * Math.PI) / 360), nf = 1 / (near - far);
+  return new Float32Array([f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, zeroToOne ? far * nf : (far + near) * nf, -1,
+                           0, 0, zeroToOne ? far * near * nf : 2 * far * near * nf, 0]);
+};
+// place * yaw (y) * pitch (x) * roll (z) * scale
+const model = (p, r, s) => {
+  const [cy, sy, cx, sx, cz, sz] = [Math.cos(r[0]), Math.sin(r[0]), Math.cos(r[1]), Math.sin(r[1]), Math.cos(r[2]), Math.sin(r[2])];
+  const Ry = [cy, 0, -sy, 0, 0, 1, 0, 0, sy, 0, cy, 0, 0, 0, 0, 1];
+  const Rx = [1, 0, 0, 0, 0, cx, sx, 0, 0, -sx, cx, 0, 0, 0, 0, 1];
+  const Rz = [cz, sz, 0, 0, -sz, cz, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  const S = [s[0], 0, 0, 0, 0, s[1], 0, 0, 0, 0, s[2], 0, 0, 0, 0, 1];
+  const T = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, p[0], p[1], p[2], 1];
+  return mul(mul(mul(mul(T, Ry), Rx), Rz), S);
+};
+
+// (each item's uniforms: 64 floats, 256 bytes)
+//   mvp 0, model 16, color 32, light 36 (dir, lit), lightColor 40 (rgb,
+//   ambient), fog 44 (rgb, on), fogRange 48 (near, far), eye 52
+const uniforms = (fr, it, viewProj) => {
+  const u = new Float32Array(64), m = model(it.pos, it.rot, it.scale);
+  u.set(mul(viewProj, m), 0); u.set(m, 16);
+  u.set(it.color.length === 4 ? it.color : [...it.color, 1], 32);
+  const L = fr.light, F = fr.fog;
+  u.set([...norm(L.dir), it.lit ? 1 : 0], 36);
+  u.set([...L.color, L.ambient], 40);
+  u.set([...F.color, F.far > F.near ? 1 : 0], 44);
+  u.set([F.near, F.far, 0, 0], 48);
+  u.set([...fr.camera.eye, 0], 52);
+  return u;
+};
+const viewProjOf = (fr, aspect, zeroToOne) => {
+  const c = fr.camera;
+  return mul(perspective(c.fov, aspect, c.near, c.far, zeroToOne), lookAt(c.eye, c.target, c.up));
+};
+
+// a mesh's arrays, normals computed (each vertex: its faces' normals)
+// when none are given, colours white
+const meshArrays = (d) => {
+  const pos = new Float32Array(d.positions), n = pos.length / 3, idx = new Uint32Array(d.indices);
+  let nor = new Float32Array(d.normals);
+  if (nor.length !== pos.length) {
+    nor = new Float32Array(pos.length);
+    for (let i = 0; i + 2 < idx.length; i += 3) {
+      const [a, b, c] = [idx[i], idx[i + 1], idx[i + 2]];
+      const pa = [pos[a * 3], pos[a * 3 + 1], pos[a * 3 + 2]];
+      const fn = cross(sub([pos[b * 3], pos[b * 3 + 1], pos[b * 3 + 2]], pa), sub([pos[c * 3], pos[c * 3 + 1], pos[c * 3 + 2]], pa));
+      for (const v of [a, b, c]) for (let k = 0; k < 3; k++) nor[v * 3 + k] += fn[k];
+    }
+    for (let v = 0; v < n; v++) { const q = norm([nor[v * 3], nor[v * 3 + 1], nor[v * 3 + 2]]); nor.set(q, v * 3); }
+  }
+  let col = new Float32Array(d.colors);
+  if (col.length !== pos.length) col = new Float32Array(pos.length).fill(1);
+  return { pos, nor, col, idx };
+};
+
+// ── WebGPU ──
+const WGSL = `
+struct U { mvp: mat4x4f, model: mat4x4f, color: vec4f, light: vec4f, lightColor: vec4f, fog: vec4f, fogRange: vec4f, eye: vec4f };
+@group(0) @binding(0) var<uniform> u: U;
+struct VO { @builtin(position) pos: vec4f, @location(0) n: vec3f, @location(1) c: vec4f, @location(2) w: vec3f };
+@vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) c: vec3f) -> VO {
+  var o: VO;
+  o.pos = u.mvp * vec4f(p, 1.0);
+  o.n = (u.model * vec4f(n, 0.0)).xyz;
+  o.c = vec4f(c, 1.0) * u.color;
+  o.w = (u.model * vec4f(p, 1.0)).xyz;
+  return o;
+}
+@fragment fn fs(i: VO) -> @location(0) vec4f {
+  var rgb = i.c.rgb;
+  if (u.light.w > 0.5) {
+    let l = max(dot(normalize(i.n), -normalize(u.light.xyz)), 0.0);
+    rgb = rgb * (vec3f(u.lightColor.w) + l * u.lightColor.rgb);
+  }
+  if (u.fog.w > 0.5) {
+    let f = clamp((distance(i.w, u.eye.xyz) - u.fogRange.x) / max(u.fogRange.y - u.fogRange.x, 0.001), 0.0, 1.0);
+    rgb = mix(rgb, u.fog.rgb, f);
+  }
+  return vec4f(rgb, i.c.a);
+}`;
+
+const initWebGPU = async (s) => {
+  if (!navigator.gpu) throw new Error("no WebGPU");
+  // (asked again if there is none at first: a browser may have none for
+  // a moment while its GPU process starts)
+  let adapter = null;
+  for (let i = 0; i < 6 && !adapter; i++) {
+    if (i) await new Promise((r) => setTimeout(r, 300));
+    adapter = await navigator.gpu.requestAdapter();
+  }
+  if (!adapter) throw new Error("no WebGPU adapter");
+  const device = await adapter.requestDevice();
+  device.addEventListener("uncapturederror", (e) => console.error("scene (webgpu): " + e.error.message));
+  device.lost.then((info) => { if (info.reason !== "destroyed") console.error("scene (webgpu): device lost: " + info.message); });
+  const ctx = s.el.getContext("webgpu");
+  if (!ctx) throw new Error("no WebGPU context");
+  const format = navigator.gpu.getPreferredCanvasFormat();
+  ctx.configure({ device, format, alphaMode: "opaque" });
+  // (a first frame, cleared and shown: some implementations, SwiftShader's
+  // among them, lose the device once a canvas presents, and WebGL2 serves)
+  const enc = device.createCommandEncoder();
+  enc.beginRenderPass({ colorAttachments: [{ view: ctx.getCurrentTexture().createView(), clearValue: { r: 0, g: 0, b: 0, a: 1 },
+                                             loadOp: "clear", storeOp: "store" }] }).end();
+  device.queue.submit([enc.finish()]);
+  await new Promise((r) => requestAnimationFrame(r));
+  await Promise.race([device.queue.onSubmittedWorkDone(),
+                      new Promise((_, no) => setTimeout(() => no(new Error("timed out")), 3000))])
+    .catch((e) => { throw new Error("WebGPU canvas unusable: " + (e.message || e)); });
+  const module = device.createShaderModule({ code: WGSL });
+  const layout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+                                                            buffer: { type: "uniform", hasDynamicOffset: true } }] });
+  const pipelines = new Map();
+  const pipeline = (fmt) => {
+    if (!pipelines.has(fmt)) {
+      const vb = (loc) => ({ arrayStride: 12, attributes: [{ shaderLocation: loc, offset: 0, format: "float32x3" }] });
+      pipelines.set(fmt, device.createRenderPipeline({
+        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+        vertex: { module, entryPoint: "vs", buffers: [vb(0), vb(1), vb(2)] },
+        fragment: { module, entryPoint: "fs", targets: [{ format: fmt, blend: {
+          color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" },
+          alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" } } }] },
+        primitive: { topology: "triangle-list", cullMode: "none" },
+        depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" },
+      }));
+    }
+    return pipelines.get(fmt);
+  };
+  let ubuf = null, ubufSize = 0, bind = null, depth = null;
+  const meshes = new Map();
+  const buffer = (data, usage) => {
+    const b = device.createBuffer({ size: Math.max(4, data.byteLength), usage: usage | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(b, 0, data);
+    return b;
+  };
+  const render = (fr, view, fmt, w, h) => {
+    if (!depth || depth.width !== w || depth.height !== h) {
+      if (depth) depth.destroy();
+      depth = device.createTexture({ size: [w, h], format: "depth24plus", usage: GPUTextureUsage.RENDER_ATTACHMENT });
+    }
+    const items = fr.items.filter((it) => meshes.has(it.mesh));
+    const need = Math.max(1, items.length) * 256;
+    if (need > ubufSize) {
+      if (ubuf) ubuf.destroy();
+      ubufSize = Math.max(need, ubufSize * 2);
+      ubuf = device.createBuffer({ size: ubufSize, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      bind = device.createBindGroup({ layout, entries: [{ binding: 0, resource: { buffer: ubuf, size: 256 } }] });
+    }
+    const vp = viewProjOf(fr, s.w / s.h, true), all = new Float32Array(items.length * 64);
+    items.forEach((it, i) => all.set(uniforms(fr, it, vp), i * 64));
+    if (items.length) device.queue.writeBuffer(ubuf, 0, all);
+    const enc = device.createCommandEncoder();
+    const c = fr.clear;
+    const pass = enc.beginRenderPass({
+      colorAttachments: [{ view, clearValue: { r: c[0], g: c[1], b: c[2], a: 1 }, loadOp: "clear", storeOp: "store" }],
+      depthStencilAttachment: { view: depth.createView(), depthClearValue: 1, depthLoadOp: "clear", depthStoreOp: "store" },
+    });
+    pass.setPipeline(pipeline(fmt));
+    items.forEach((it, i) => {
+      const m = meshes.get(it.mesh);
+      pass.setBindGroup(0, bind, [i * 256]);
+      pass.setVertexBuffer(0, m.pos); pass.setVertexBuffer(1, m.nor); pass.setVertexBuffer(2, m.col);
+      pass.setIndexBuffer(m.idx, "uint32");
+      pass.drawIndexed(m.count);
+    });
+    pass.end();
+    return enc;
+  };
+  return {
+    name: "webgpu",
+    mesh: (d) => {
+      const a = meshArrays(d), old = meshes.get(d.name);
+      if (old) for (const b of [old.pos, old.nor, old.col, old.idx]) b.destroy();
+      meshes.set(d.name, { pos: buffer(a.pos, GPUBufferUsage.VERTEX), nor: buffer(a.nor, GPUBufferUsage.VERTEX),
+                           col: buffer(a.col, GPUBufferUsage.VERTEX), idx: buffer(a.idx, GPUBufferUsage.INDEX), count: a.idx.length });
+    },
+    draw: (fr) => {
+      const tex = ctx.getCurrentTexture();
+      device.queue.submit([render(fr, tex.createView(), format, tex.width, tex.height).finish()]);
+    },
+    pixel: async (fr, px, py) => {
+      const w = s.el.width, h = s.el.height;
+      const tex = device.createTexture({ size: [w, h], format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+      const enc = render(fr, tex.createView(), "rgba8unorm", w, h);
+      const out = device.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+      enc.copyTextureToBuffer({ texture: tex, origin: [px, py] }, { buffer: out, bytesPerRow: 256 }, [1, 1]);
+      device.queue.submit([enc.finish()]);
+      await out.mapAsync(GPUMapMode.READ);
+      const v = [...new Uint8Array(out.getMappedRange(), 0, 4)];
+      out.unmap(); out.destroy(); tex.destroy();
+      return v.join(",");
+    },
+  };
+};
+
+// ── WebGL2 ──
+const VS = `#version 300 es
+layout(location = 0) in vec3 p; layout(location = 1) in vec3 n; layout(location = 2) in vec3 c;
+uniform mat4 u_mvp, u_model; uniform vec4 u_color;
+out vec3 v_n; out vec4 v_c; out vec3 v_w;
+void main() {
+  gl_Position = u_mvp * vec4(p, 1.0);
+  v_n = (u_model * vec4(n, 0.0)).xyz; v_c = vec4(c, 1.0) * u_color; v_w = (u_model * vec4(p, 1.0)).xyz;
+}`;
+const FS = `#version 300 es
+precision highp float;
+in vec3 v_n; in vec4 v_c; in vec3 v_w;
+uniform vec4 u_light, u_lightColor, u_fog, u_fogRange, u_eye;
+out vec4 o;
+void main() {
+  vec3 rgb = v_c.rgb;
+  if (u_light.w > 0.5) {
+    float l = max(dot(normalize(v_n), -normalize(u_light.xyz)), 0.0);
+    rgb = rgb * (vec3(u_lightColor.w) + l * u_lightColor.rgb);
+  }
+  if (u_fog.w > 0.5) {
+    float f = clamp((distance(v_w, u_eye.xyz) - u_fogRange.x) / max(u_fogRange.y - u_fogRange.x, 0.001), 0.0, 1.0);
+    rgb = mix(rgb, u_fog.rgb, f);
+  }
+  o = vec4(rgb, v_c.a);
+}`;
+
+const initWebGL2 = (s) => {
+  const gl = s.el.getContext("webgl2", { antialias: true });
+  if (!gl) throw new Error("no WebGL2");
+  const sh = (type, src) => {
+    const x = gl.createShader(type); gl.shaderSource(x, src); gl.compileShader(x);
+    if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(x));
+    return x;
+  };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+  const loc = {};
+  for (const n of ["mvp", "model", "color", "light", "lightColor", "fog", "fogRange", "eye"]) loc[n] = gl.getUniformLocation(prog, "u_" + n);
+  const meshes = new Map();
+  const render = (fr) => {
+    const c = fr.clear;
+    gl.viewport(0, 0, s.el.width, s.el.height);
+    gl.clearColor(c[0], c[1], c[2], 1); gl.clearDepth(1);
+    gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LESS);
+    gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(prog);
+    const vp = viewProjOf(fr, s.w / s.h, false);
+    for (const it of fr.items) {
+      const m = meshes.get(it.mesh);
+      if (!m) continue;
+      const u = uniforms(fr, it, vp);
+      gl.uniformMatrix4fv(loc.mvp, false, u.subarray(0, 16)); gl.uniformMatrix4fv(loc.model, false, u.subarray(16, 32));
+      gl.uniform4fv(loc.color, u.subarray(32, 36)); gl.uniform4fv(loc.light, u.subarray(36, 40));
+      gl.uniform4fv(loc.lightColor, u.subarray(40, 44)); gl.uniform4fv(loc.fog, u.subarray(44, 48));
+      gl.uniform4fv(loc.fogRange, u.subarray(48, 52)); gl.uniform4fv(loc.eye, u.subarray(52, 56));
+      gl.bindVertexArray(m.vao);
+      gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_INT, 0);
+    }
+    gl.bindVertexArray(null);
+  };
+  return {
+    name: "webgl2",
+    mesh: (d) => {
+      const a = meshArrays(d), old = meshes.get(d.name);
+      if (old) { gl.deleteVertexArray(old.vao); for (const b of old.bufs) gl.deleteBuffer(b); }
+      const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+      const bufs = [a.pos, a.nor, a.col].map((data, i) => {
+        const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 0, 0);
+        return b;
+      });
+      const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, a.idx, gl.STATIC_DRAW);
+      gl.bindVertexArray(null);
+      meshes.set(d.name, { vao, bufs: [...bufs, ib], count: a.idx.length });
+    },
+    draw: render,
+    pixel: async (fr, px, py) => {
+      render(fr);
+      const v = new Uint8Array(4);
+      gl.readPixels(px, s.el.height - 1 - py, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, v);
+      return [...v].join(",");
+    },
+  };
+};
+
+// ── the canvas, its frames and pointers ──
+const resize = (s) => {
+  const dpr = window.devicePixelRatio || 1;
+  let cssW = s.w, cssH = s.h;
+  if (s.fit === "contain") {
+    const avail = Math.max(1, s.el.parentElement ? s.el.parentElement.clientWidth : window.innerWidth);
+    const k = Math.min(avail / s.w, (window.innerHeight - 8) / s.h);
+    cssW = Math.max(1, Math.floor(s.w * k)); cssH = Math.max(1, Math.floor(s.h * k));
+  }
+  s.el.style.width = cssW + "px"; s.el.style.height = cssH + "px";
+  s.el.width = Math.round(cssW * dpr); s.el.height = Math.round(cssH * dpr);
+  if (s.gfx && s.last) s.gfx.draw(s.last);
+};
+
+const open = (d) => {
+  if (scenes.has(d.id)) return scenes.get(d.id);
+  let el = document.getElementById(d.id);
+  if (!el) { el = document.createElement("canvas"); el.id = d.id; parentOf(d.parent).appendChild(el); }
+  el.style.display = "block"; el.style.touchAction = "none";
+  const s = { el, w: d.width || 640, h: d.height || 360, fit: d.fit || "contain", gfx: null, last: null,
+              frames: null, waiting: false, lastT: 0, pointer: null, listeners: [] };
+  scenes.set(d.id, s);
+  resize(s);
+  window.addEventListener("resize", () => resize(s));
+  const want = d.backend || "auto";
+  s.q = (async () => {
+    const errs = [];
+    if (want !== "webgl2") { try { s.gfx = await initWebGPU(s); } catch (e) { errs.push(String(e.message || e)); } }
+    // (a canvas keeps the kind of context it first gave: WebGL2 draws on a
+    // new one in its place)
+    if (!s.gfx && want !== "webgpu" && errs.length) {
+      const el = document.createElement("canvas");
+      el.id = s.el.id; el.style.cssText = s.el.style.cssText; el.width = s.el.width; el.height = s.el.height;
+      s.el.replaceWith(el); s.el = el;
+      for (const [t, f] of s.listeners) el.addEventListener(t, f);
+    }
+    if (!s.gfx && want !== "webgpu") { try { s.gfx = initWebGL2(s); } catch (e) { errs.push(String(e.message || e)); } }
+    milang.post("scene.ready", { id: d.id, backend: s.gfx ? s.gfx.name : "none", error: errs.join("; ") });
+  })();
+  return s;
+};
+const later = (s, f) => { s.q = s.q.then(() => { if (s.gfx) return f(); }).catch((e) => console.error("scene: " + (e.stack || e))); };
+
+milang.on("scene.open", (d) => { open(d); });
+milang.on("scene.mesh", (d) => { const s = open(d); later(s, () => s.gfx.mesh(d)); });
+milang.on("scene.draw", (d) => {
+  const s = open(d);
+  s.pending = d.frame;
+  later(s, () => { if (s.pending) { s.last = s.pending; s.pending = null; s.gfx.draw(s.last); } s.waiting = false; });
+  if (!s.gfx) s.waiting = false;
+});
+milang.on("scene.skip", (d) => { open(d).waiting = false; });
+
+const tick = (id) => (now) => {
+  const s = scenes.get(id);
+  if (!s || !s.frames) return;
+  if (!s.waiting) {
+    const t = now / 1000, dt = s.lastT ? t - s.lastT : 0;
+    s.lastT = t; s.waiting = true;
+    milang.post("frame", { name: s.frames, t, dt });
+  }
+  requestAnimationFrame(tick(id));
+};
+milang.on("scene.frames", (d) => {
+  const s = open(d), was = s.frames;
+  s.frames = d.on ? d.name : null;
+  if (d.on && !was) { s.waiting = false; s.lastT = 0; requestAnimationFrame(tick(d.id)); }
+});
+milang.on("scene.pointer", (d) => {
+  const s = open(d);
+  if (s.pointer) { s.pointer = d.name; return; }
+  s.pointer = d.name;
+  let moved = null;
+  const flush = () => { if (moved) { milang.post("pointer", moved); moved = null; } };
+  const send = (e) => {
+    const r = s.el.getBoundingClientRect();
+    const x = (e.clientX - r.left) * s.w / Math.max(1, r.width), y = (e.clientY - r.top) * s.h / Math.max(1, r.height);
+    if (e.type === "pointerdown") { try { s.el.setPointerCapture(e.pointerId); } catch (_) {} e.preventDefault(); }
+    const m = { name: s.pointer, type: e.type, x, y, buttons: e.buttons, pointerId: e.pointerId };
+    if (e.type === "pointermove") { if (!moved) requestAnimationFrame(flush); moved = m; }
+    else { flush(); milang.post("pointer", m); }
+  };
+  for (const t of ["pointerdown", "pointermove", "pointerup", "pointercancel"]) s.listeners.push([t, send]);
+  s.listeners.push(["contextmenu", (e) => e.preventDefault()]);
+  for (const [t, f] of s.listeners) s.el.addEventListener(t, f);
+});
+
+window.milangScene = {
+  backend: (id) => { const s = scenes.get(id); return s && s.gfx ? s.gfx.name : null; },
+  pixel: async (id, x, y) => {
+    const s = scenes.get(id);
+    if (!s || !s.gfx || !s.last) return null;
+    await s.q;
+    const k = s.el.width / s.w;
+    return s.gfx.pixel(s.last, Math.floor(x * k), Math.floor(y * k));
+  },
+};

@@ -1,0 +1,26 @@
+-- canvas and keys: a frame's drawing from what is held and where the
+-- pointer is; the page's pixels are checked
+canvas = import "../../canvas/canvas.mi"
+keys = import "../../keys/keys.mi"
+
+scene s = concat [canvas.clear "#000", canvas.fill "#f00" (canvas.rect 10.0 10.0 20.0 20.0)] \
+  (concat (if (keys.down s.held "ArrowLeft") [canvas.fill "#0f0" (canvas.rect 40.0 10.0 20.0 20.0)] []) \
+  (concat (if (s.px >= 0.0) [canvas.fill "#00f" (canvas.circle s.px s.py 6.0)] []) \
+  [canvas.translate 80.0 5.0 [canvas.alpha 0.5 [canvas.fill "#fff" (canvas.rect 0.0 0.0 10.0 10.0)]]]))
+
+step world s msg =
+  held = keys.update s.held msg
+  ptr = canvas.isPointer msg && msg.data.type == "pointerdown"
+  next = s <- (held = held; frames = s.frames + (if (canvas.isFrame msg) 1 0) \
+    ; px = if ptr msg.data.x s.px; py = if ptr msg.data.y s.py)
+  _ = if (canvas.isFrame msg) (canvas.draw world "c" (scene next)) (Ok 0)
+  _ = world.page.set (id = "log"; html = "held:" + join "," held + ";ptr:" + toString (round next.px) + "," + toString (round next.py) \
+    + ";frames:" + (if (next.frames >= 3) "many" "few"))
+  next
+
+main world =
+  _ = canvas.open world (id = "c"; width = 100; height = 50; fit = "none")
+  _ = canvas.frames world "c" "tick"
+  _ = canvas.pointer world "c" "c"
+  _ = keys.listen world "keys"
+  world.page.serve (state = (held = keys.empty; frames = 0; px = 0.0 - 1.0; py = 0.0); step = step)

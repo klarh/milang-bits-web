@@ -34,6 +34,13 @@ text_is = lambda sel, t: '(document.querySelector(%s)?.textContent ?? "").trim()
 count_is = lambda sel, n: 'document.querySelectorAll(%s).length === %d' % (js(sel), n)
 run_js = lambda code: '(() => { %s; return true })()' % code
 
+px = lambda x, y, id='c': ('(() => { const c = document.getElementById(%s); if (!c) return null;'
+                           ' return [...c.getContext("2d").getImageData(%d, %d, 1, 1).data].join(",") })()') % (js(id), x, y)
+scene_px_is = lambda x, y, v: '(async () => window.milangScene && (await window.milangScene.pixel("s", %d, %d)) === %s)()' % (x, y, js(v))
+key = lambda t, code: run_js('window.dispatchEvent(new KeyboardEvent(%s, {code: %s, key: %s}))' % (js(t), js(code), js(code)))
+pointer = lambda t, x, y: run_js('const c = document.getElementById("c"), r = c.getBoundingClientRect();'
+                                 ' c.dispatchEvent(new PointerEvent(%s, {clientX: r.left + %d, clientY: r.top + %d, bubbles: true, pointerId: 1}))' % (js(t), x, y))
+
 CASES = [
     dict(name='counter', file='loom/examples/counter.mi', threads=['none', 'async'],
          steps=[click('button:last-child'), click('button:last-child'), click('button:first-child'), click('button:last-child'),
@@ -87,6 +94,31 @@ CASES = [
                 run_js('const b = document.getElementById("box"); b.value = "v"; b.dispatchEvent(new Event("change", {bubbles: true}))'),
                 text_is('#log', 'changed:change::v')],
          final='document.getElementById("log").textContent', want='changed:change::v'),
+    dict(name='scene-webgpu', file='tests/programs/scene.mi', threads=['none'], query='?arg=webgpu', gpu=True, skip='ready:none',
+         steps=['(document.getElementById("log")?.textContent ?? "").startsWith("ready:")', scene_px_is(100, 50, '255,0,0,255'),
+                scene_px_is(75, 33, '0,255,0,255'), scene_px_is(5, 95, '0,0,255,255')],
+         final='document.getElementById("log").textContent', want='ready:webgpu:'),
+    dict(name='scene-webgl2', file='tests/programs/scene.mi', threads=['none', 'async'], query='?arg=webgl2',
+         steps=['(document.getElementById("log")?.textContent ?? "").startsWith("ready:")', scene_px_is(100, 50, '255,0,0,255'),
+                scene_px_is(75, 33, '0,255,0,255'), scene_px_is(5, 95, '0,0,255,255')],
+         final='document.getElementById("log").textContent', want='ready:webgl2:'),
+    dict(name='canvas', file='tests/programs/canvas.mi', threads=['none', 'async'],
+         steps=[px(20, 20) + ' === "255,0,0,255"', px(50, 20) + ' === "0,0,0,255"', px(85, 10) + ' === "128,128,128,255"',
+                key('keydown', 'ArrowLeft'), px(50, 20) + ' === "0,255,0,255"',
+                key('keyup', 'ArrowLeft'), px(50, 20) + ' === "0,0,0,255"',
+                pointer('pointerdown', 70, 30), px(70, 30) + ' === "0,0,255,255"',
+                '(document.getElementById("log")?.textContent ?? "").endsWith("frames:many")'],
+         final='document.getElementById("log").textContent', want='held:;ptr:70,30;frames:many'),
+    # the games: they start, take a key, and draw
+    dict(name='game-lantern', file='games/lantern/lantern.mi', threads=['none'],
+         steps=['!!document.getElementById("lantern")', key('keydown', 'Space'), key('keyup', 'Space'),
+                px(20, 19, 'lantern') + ' === "233,182,90,255"', key('keydown', 'ArrowRight')],
+         final=px(20, 19, 'lantern'), want='233,182,90,255'),
+    dict(name='game-flyer', file='games/flyer/flyer.mi', threads=['none'],
+         steps=['/ webgl2| webgpu/.test(document.getElementById("app")?.textContent ?? "")', key('keydown', 'Space'),
+                '(document.getElementById("app")?.textContent ?? "").includes("rings 0")',
+                '(async () => (await window.milangScene.pixel("sky", 320, 20)) === "158,194,235,255")()'],
+         final='document.getElementById("app").textContent.split(" · ")[0]', want='rings 0'),
 ]
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -122,14 +154,16 @@ with tempfile.TemporaryDirectory() as out:
                 continue
             case = os.path.join(d, 'case.json')
             json.dump(dict(steps=c['steps'], final=c['final'], seconds=30), open(case, 'w'))
-            p = subprocess.run(['node', os.path.join(root, 'tests', 'chrome.mjs'), base + c['name'] + '-' + th + '/page.html', case],
+            p = subprocess.run(['node', os.path.join(root, 'tests', 'chrome.mjs'), base + c['name'] + '-' + th + '/page.html' + c.get('query', ''), case] + (['gpu'] if c.get('gpu') else []),
                                capture_output=True, text=True, timeout=120)
             try:
                 r = json.loads(p.stdout.strip().splitlines()[-1])
             except Exception:
                 failures.append(label + ': ' + p.stdout + p.stderr)
                 continue
-            if not r['done'] or r['final'] != c['want'] or r['errors']:
+            if c.get('skip') and str(r['final']).startswith(c['skip']):
+                print('SKIP: %s (%s)' % (label, r['final']))
+            elif not r['done'] or r['final'] != c['want'] or r['errors']:
                 failures.append('%s: %s' % (label, json.dumps(r)))
             else:
                 print('PASS: ' + label)

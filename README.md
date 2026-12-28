@@ -18,6 +18,9 @@ module. They use [milang-bits](https://github.com/klarh/milang-bits)'s
 | **[mailbox](mailbox/)** | One place for everything a page program waits on (with threads): the page's messages, timers (`every`, `after`), tasks' results (`spawn`) and its own (`post`), taken in the order they come with `next`: a loop can wait for a click, a tick and a fetch at once. Example: [a clock](mailbox/examples/clock.mi). |
 | **[knot](knot/)** | A page as widgets that finish, after Concur: a widget shows something and finishes with a value when the user acts (`button`, `textInput`, `checkbox`, `text`, `effect`); `andThen` goes on from its value, `orr` shows several and takes the first to finish, `map`, `forever`. No threads needed. Examples: [a counter, a conversation](knot/examples/). |
 | **[loom](loom/)** | A page as a model, an `update` and a `view` (the Elm architecture). `run`: effects (`\w -> Maybe msg`) run after each update, without threads; `runTasks`: effects run as tasks, the page going on meanwhile. Examples in [loom/examples](loom/examples/): a counter, a to-do list, loading data. |
+| **[canvas](canvas/)** | 2D drawing as display lists: a frame is a list of records (`fill`, `stroke`, `text`, `image` of shapes, with gradients; `translate`, `rotate`, `scale`, `alpha`, `blend`, `clip`, `shadow` around others), sent with `draw` or as a loom effect (`drawing`). `frames` sends a message each animation frame (paced: the next comes after this one is drawn), `pointer` pointer events in the canvas's own units. The canvas scales to the page and to the screen's pixel density. |
+| **[keys](keys/)** | The keyboard as messages (`listen`: each key going down or up, repeats left out), and a set of held keys to keep in a model: `update`, `down`, `axis` (-1, 0 or 1 from two sets of keys), `pressed`. |
+| **[scene](scene/)** | 3D, drawn with WebGPU where the browser has it and WebGL2 elsewhere, behind one interface: meshes (`box`, `sphere`, `torus`, `grid` (a height field), `meshOf`) are sent once, then each frame is a camera, a light, fog and a list of items (a mesh placed, turned, scaled and colored). Frames and pointers as for canvas. |
 
 ```milang
 loom = import "loom/loom.mi"
@@ -38,6 +41,22 @@ main world = loom.run world (init = loom.pure 0; update = update; view = view)
 milang compile --target web counter.mi -o counter.html   # then serve the directory over HTTP
 ```
 
+## Games
+
+Two small games, each a loom program: frames, keys and pointers come in as
+messages, and a frame's drawing goes out as an effect.
+
+- **[Lantern](games/lantern/)** (canvas): find the way out of a dark maze
+  before the lantern's oil runs dry; oil cans wait in dead ends. Arrow keys
+  or WASD, or hold the pointer toward a way.
+- **[Ring flyer](games/flyer/)** (scene): glide down an endless valley
+  through gold rings; three missed, or the ground, end the flight. Arrow
+  keys or WASD, or hold the pointer.
+
+```bash
+milang compile --target web games/lantern/lantern.mi -o lantern.html
+```
+
 ## Tests
 
 ```bash
@@ -46,7 +65,9 @@ python tests/run.py -m path/to/milang
 
 builds the examples and test programs for the web, in each threads mode
 they support, and drives them in headless Chrome (emcc, node and Chrome
-needed; without them the tests are skipped).
+needed; without them the tests are skipped). WebGL2 runs on SwiftShader,
+so no GPU is needed; the WebGPU case runs on the machine's GPU (Vulkan),
+and is skipped where there is none.
 
 ## License
 
