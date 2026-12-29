@@ -29,6 +29,18 @@
 // An item with inst (name; layout; ty; decls; pos) is drawn once for each
 // element of buffer name (WebGPU only): at the element's pos (pos: its
 // WGSL, of e), or as its vert says, given the element and its index.
+// A frame's blend: "alpha" (unless given), or "add" / "subtract": each
+// item's colour (times its alpha) added to (taken from) what is there,
+// with no depth test, so overlaps build up: densities projected through
+// the view (black clear for add, white for subtract), as plato's
+// additive rendering.
+// Runs are encoded as they come and submitted together, before anything
+// else the GPU does (a draw, a read, a buffer written or remade). Where
+// the device has timestamps, each run is timed: scene.timing (id; name)
+// posts "scene.times" (id; name; times: (label; ms; runs) each; frames;
+// drawMs) for the runs since the last, by their kernel's label ("kernel"
+// unless given). Chrome rounds timestamps to 100 us, at each end
+// independently, so a sum over many runs is fair and one run is not.
 // For tests: window.milangScene.pixel(id, x, y) draws the last frame again
 // and gives the pixel at x y (the canvas's units) as "r,g,b,a".
 const scenes = new Map();
@@ -249,7 +261,8 @@ const initWebGPU = async (s) => {
   }
   if (!adapter) throw new Error("no WebGPU adapter");
   // (buffers as large as the adapter allows, not the defaults' 128 MB)
-  const device = await adapter.requestDevice({ requiredLimits: {
+  const timed = adapter.features.has("timestamp-query");
+  const device = await adapter.requestDevice({ requiredFeatures: timed ? ["timestamp-query"] : [], requiredLimits: {
     maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize, maxBufferSize: adapter.limits.maxBufferSize } });
   device.addEventListener("uncapturederror", (e) => console.error("scene (webgpu): " + e.error.message));
   device.lost.then((info) => { if (info.reason !== "destroyed") console.error("scene (webgpu): device lost: " + info.message); });
@@ -290,26 +303,73 @@ const initWebGPU = async (s) => {
     return instBinds.get(buf);
   };
   const pipelines = new Map();
-  const pipeline = (fmt, it) => {
-    const key = fmt + "|" + stagesKey(it);
+  const pipeline = (fmt, it, blend) => {
+    const key = fmt + "|" + blend + "|" + stagesKey(it);
     if (!pipelines.has(key)) {
+      const over = blend === "add" || blend === "subtract", op = blend === "subtract" ? "reverse-subtract" : "add";
       const vb = (loc) => ({ arrayStride: 12, attributes: [{ shaderLocation: loc, offset: 0, format: "float32x3" }] });
       const code = wgslOf(it);
       const own = ownOf(it).length;
       pipelines.set(key, device.createRenderPipeline({
         layout: device.createPipelineLayout({ bindGroupLayouts: it.inst ? [layout, own ? layout1 : layoutNone, layout2] : own ? [layout, layout1] : [layout] }),
         vertex: { module: moduleOf(code.vs), entryPoint: "vs", buffers: [vb(0), vb(1), vb(2)] },
-        fragment: { module: moduleOf(code.fs), entryPoint: "fs", targets: [{ format: fmt, blend: {
+        fragment: { module: moduleOf(code.fs), entryPoint: "fs", targets: [{ format: fmt, blend: over ? {
+          color: { srcFactor: "src-alpha", dstFactor: "one", operation: op }, alpha: { srcFactor: "one", dstFactor: "one", operation: "add" } } : {
           color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" },
           alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" } } }] },
         primitive: { topology: "triangle-list", cullMode: "none" },
-        depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" },
+        depthStencil: { format: "depth24plus", depthWriteEnabled: !over, depthCompare: over ? "always" : "less" },
         multisample: { count: SAMPLES },
       }));
     }
     return pipelines.get(key);
   };
   const bufs = new Map();
+  // (runs encoded into one encoder, submitted by flush; with timestamps,
+  // a pair of queries a run (and a draw), resolved at each flush into a
+  // readback buffer (a few, in turn), their sums kept by label)
+  let enc0 = null, ubs = [], slots = [];
+  const QN = 2048, qset = timed ? device.createQuerySet({ type: "timestamp", count: QN }) : null;
+  const qres = timed ? device.createBuffer({ size: QN * 8, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }) : null;
+  const qback = timed ? [0, 1, 2].map(() => ({ buf: device.createBuffer({ size: QN * 8, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }), busy: false })) : [];
+  let sums = new Map(), drawMs = 0, drawn = 0;
+  const slot = (label) => {
+    if (!timed || slots.length * 2 + 2 > QN || !qback.some((b) => !b.busy)) return undefined;
+    slots.push(label);
+    const k = slots.length - 1;
+    return { querySet: qset, beginningOfPassWriteIndex: 2 * k, endOfPassWriteIndex: 2 * k + 1 };
+  };
+  const encoder = () => enc0 || (enc0 = device.createCommandEncoder());
+  const flush = () => {
+    if (!enc0) return;
+    const enc = enc0, used = slots, done = ubs;
+    enc0 = null; ubs = []; slots = [];
+    let back = null;
+    if (used.length) {
+      back = qback.find((b) => !b.busy);
+      enc.resolveQuerySet(qset, 0, used.length * 2, qres, 0);
+      enc.copyBufferToBuffer(qres, 0, back.buf, 0, used.length * 16);
+      back.busy = true;
+    }
+    device.queue.submit([enc.finish()]);
+    for (const b of done) b.destroy();
+    if (back) back.buf.mapAsync(GPUMapMode.READ, 0, used.length * 16).then(() => {
+      const t = new BigInt64Array(back.buf.getMappedRange(0, used.length * 16));
+      used.forEach((label, k) => {
+        const ms = Number(t[2 * k + 1] - t[2 * k]) / 1e6;
+        if (!(ms >= 0 && ms < 1e4)) return;
+        if (label === "draw") { drawMs += ms; drawn++; return; }
+        const o = sums.get(label) || { ms: 0, runs: 0 };
+        o.ms += ms; o.runs++; sums.set(label, o);
+      });
+      back.buf.unmap(); back.busy = false;
+    }, () => { back.busy = false; });
+  };
+  const times = () => {
+    const out = { times: [...sums].map(([label, o]) => ({ label, ms: o.ms, runs: o.runs })), frames: drawn, drawMs, timed };
+    sums = new Map(); drawMs = 0; drawn = 0;
+    return out;
+  };
   let ubuf = null, ubufSize = 0, bind = null, ubuf1 = null, bind1 = null, depth = null;
   // (frames are drawn SAMPLES times a pixel, then resolved into the target:
   // edges antialiased, as WebGL2's canvas does; a colour target for each
@@ -349,16 +409,16 @@ const initWebGPU = async (s) => {
     const cam = camOf(fr, s.w / s.h, true), all = new Float32Array(items.length * UFLOATS), own = new Float32Array(items.length * 64);
     items.forEach((it, i) => { all.set(uniforms(fr, it, cam), i * UFLOATS); if (ownOf(it).length) packInto(own, i * 64, ownOf(it)); });
     if (items.length) { device.queue.writeBuffer(ubuf, 0, all); device.queue.writeBuffer(ubuf1, 0, own); }
-    const enc = device.createCommandEncoder();
+    const enc = encoder();
     const c = fr.clear;
-    const pass = enc.beginRenderPass({
+    const pass = enc.beginRenderPass({ timestampWrites: slot("draw"),
       colorAttachments: [{ view: msaaOf(fmt, w, h).createView(), resolveTarget: view, clearValue: { r: c[0], g: c[1], b: c[2], a: 1 },
                            loadOp: "clear", storeOp: "discard" }],
       depthStencilAttachment: { view: depth.createView(), depthClearValue: 1, depthLoadOp: "clear", depthStoreOp: "store" },
     });
     items.forEach((it, i) => {
       const m = meshes.get(it.mesh);
-      pass.setPipeline(pipeline(fmt, it));
+      pass.setPipeline(pipeline(fmt, it, fr.blend || "alpha"));
       pass.setBindGroup(0, bind, [i * 512]);
       if (ownOf(it).length) pass.setBindGroup(1, bind1, [i * 256]);
       else if (it.inst) pass.setBindGroup(1, bindNone);
@@ -379,6 +439,7 @@ const initWebGPU = async (s) => {
       throw new Error("scene: buffer " + name + " would be " + size + " bytes, more than this device's " +
         Math.min(device.limits.maxStorageBufferBindingSize, device.limits.maxBufferSize));
     let buf = old && old.buf.size === size ? old.buf : null;
+    if (!buf || data) flush();
     if (!buf) { if (old) old.buf.destroy(); buf = device.createBuffer({ size, usage: STORE }); }
     if (data) device.queue.writeBuffer(buf, 0, data);
     bufs.set(name, { buf, layout: L, n, stride, sig: sigOf(L) });
@@ -420,7 +481,7 @@ const initWebGPU = async (s) => {
       ub = buffer(f32, GPUBufferUsage.UNIFORM);
       entries.push({ binding: ins.length + 1, resource: { buffer: ub } });
     }
-    const enc = device.createCommandEncoder(), pass = enc.beginComputePass();
+    const pass = encoder().beginComputePass({ timestampWrites: slot(k.label || "kernel") });
     pass.setPipeline(pipe);
     pass.setBindGroup(0, device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries }));
     // (past maxComputeWorkgroupsPerDimension workgroups, rows of them)
@@ -429,16 +490,15 @@ const initWebGPU = async (s) => {
     if (gy > maxG) throw new Error("scene.run: " + d.n + " elements are more than a dispatch can have");
     pass.dispatchWorkgroups(gx, gy);
     pass.end();
-    device.queue.submit([enc.finish()]);
-    if (ub) ub.destroy();
+    if (ub) ubs.push(ub);
   };
   const read = async (d) => {
     const b = bufs.get(d.name);
     if (!b) return { error: "no buffer " + d.name };
     const size = b.n * b.stride, out = device.createBuffer({ size: Math.max(16, size), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-    const enc = device.createCommandEncoder();
+    const enc = encoder();
     if (size) enc.copyBufferToBuffer(b.buf, 0, out, 0, size);
-    device.queue.submit([enc.finish()]);
+    flush();
     await out.mapAsync(GPUMapMode.READ);
     const bytes = out.getMappedRange().slice(0), f32 = new Float32Array(bytes), i32 = new Int32Array(bytes);
     out.unmap(); out.destroy();
@@ -454,8 +514,9 @@ const initWebGPU = async (s) => {
       d.data.forEach((v, i) => packEl(d.layout, v, f32, i32, i * stride));
       keep(d.name, d.layout, n, bytes);
     },
-    run, read,
+    run, read, times,
     mesh: (d) => {
+      flush();
       const a = meshArrays(d), old = meshes.get(d.name);
       if (old) for (const b of [old.pos, old.nor, old.col, old.idx]) b.destroy();
       meshes.set(d.name, { pos: buffer(a.pos, GPUBufferUsage.VERTEX), nor: buffer(a.nor, GPUBufferUsage.VERTEX),
@@ -463,7 +524,8 @@ const initWebGPU = async (s) => {
     },
     draw: (fr) => {
       const tex = ctx.getCurrentTexture();
-      device.queue.submit([render(fr, tex.createView(), format, tex.width, tex.height).finish()]);
+      render(fr, tex.createView(), format, tex.width, tex.height);
+      flush();
     },
     pixel: async (fr, px, py) => {
       const w = s.el.width, h = s.el.height;
@@ -471,7 +533,7 @@ const initWebGPU = async (s) => {
       const enc = render(fr, tex.createView(), "rgba8unorm", w, h);
       const out = device.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
       enc.copyTextureToBuffer({ texture: tex, origin: [px, py] }, { buffer: out, bytesPerRow: 256 }, [1, 1]);
-      device.queue.submit([enc.finish()]);
+      flush();
       await out.mapAsync(GPUMapMode.READ);
       const v = [...new Uint8Array(out.getMappedRange(), 0, 4)];
       out.unmap(); out.destroy(); tex.destroy();
@@ -563,9 +625,14 @@ const initWebGL2 = (s) => {
     const c = fr.clear;
     gl.viewport(0, 0, s.el.width, s.el.height);
     gl.clearColor(c[0], c[1], c[2], 1); gl.clearDepth(1);
-    gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LESS);
-    gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    const over = fr.blend === "add" || fr.blend === "subtract";
+    gl.enable(gl.DEPTH_TEST); gl.depthFunc(over ? gl.ALWAYS : gl.LESS); gl.depthMask(!over);
+    gl.enable(gl.BLEND);
+    if (over) { gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ONE, gl.ONE); gl.blendEquation(fr.blend === "subtract" ? gl.FUNC_REVERSE_SUBTRACT : gl.FUNC_ADD); }
+    else { gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.blendEquation(gl.FUNC_ADD); }
+    gl.depthMask(true);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.depthMask(!over);
     const cam = camOf(fr, s.w / s.h, false);
     for (const it of fr.items) {
       const m = meshes.get(it.mesh);
@@ -679,6 +746,10 @@ milang.on("scene.read", (d) => {
   }).catch((e) => milang.post("scene.data", { id: d.id, name: d.name, data: [], error: String(e.message || e) }));
 });
 milang.on("scene.skip", (d) => { open(d).waiting = false; });
+milang.on("scene.timing", (d) => {
+  const s = open(d);
+  later(s, () => milang.post("scene.times", Object.assign({ id: d.id, name: d.name }, s.gfx.times ? s.gfx.times() : { times: [], frames: 0, drawMs: 0, timed: false })));
+});
 
 const tick = (id) => (now) => {
   const s = scenes.get(id);

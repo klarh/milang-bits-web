@@ -23,3 +23,25 @@ _page = import' "scene.h" (())
 {shader; frame; camera; light; defaultLight; fog; noFog; item; at; turned; scaled; scaled3; colored; coloredA; unlit \
 ; surface; shaded; lit; ops; vertexIn; vertex; instances; meshOf; box; sphere; torus; grid; kernel \
 ; open; mesh; draw; skip; drawing; frames; stopFrames; pointer; buffer; run; read; isData; isReady; isFrame; isPointer} = scene3d
+
+-- ── On a page: timing, and blending ─────────────────────────────
+--
+-- WebGPU encodes runs as they come and submits them together. Where the
+-- device has timestamps, each run is timed by its kernel's label:
+--
+--   termsK = scene.labelled "terms" (scene.kernel ins f)
+--   _ = scene.timing world "s" "t"
+--   ... (kind = "scene.times"; data = (id; name; times; frames; drawMs; timed))
+--
+-- times are (label; ms; runs), summed since the last timing; drawMs the
+-- frames' drawing, frames of them; timed whether the device has
+-- timestamps (Chrome rounds them to 100 us: sums over many runs are fair).
+-- A frame <- (blend = "add") (or "subtract") draws each item added to
+-- (taken from) what is there, with no depth test: densities seen through.
+
+-- | Kernel k, timed under label
+labelled label k = k <- (label = label)
+-- | Ask for the runs' times since the last: a "scene.times" message
+timing world id name = world.page.send (kind = "scene.timing"; data = (id = id; name = name))
+-- | Whether a message is the runs' times (see timing)
+isTimes msg = msg.kind == "scene.times"

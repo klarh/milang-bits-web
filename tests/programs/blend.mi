@@ -1,0 +1,37 @@
+-- scene: blending and timing. Two thin unlit squares of 0.2 overlapping,
+-- added on black or taken from white: no depth test, so each adds its
+-- front and its back (0.4 alone, 0.8 where they overlap; from white 0.6,
+-- 0.2), with the backend and blend the page's argument asks for
+-- (backend-blend); and a labelled kernel run three times, then timed
+scene = import "../../scene3d-web/scene3d-web.mi"
+shader = scene.shader
+
+view blend = scene.frame (scene.camera [0.0, 0.0, 5.0] [0.0, 0.0, 0.0]) \
+  [scene.item "box" |> scene.at (0.0 - 0.5) 0.0 0.0 |> scene.colored 0.2 0.2 0.2 |> scene.unlit |> scene.scaled3 2.0 2.0 0.01 \
+  , scene.item "box" |> scene.at 0.5 0.0 0.0 |> scene.colored 0.2 0.2 0.2 |> scene.unlit |> scene.scaled3 2.0 2.0 0.01] \
+  <- (clear = if (blend == "subtract") [1.0, 1.0, 1.0] [0.0, 0.0, 0.0]; blend = blend)
+
+doubled i b = i * 2
+
+step blend world n msg =
+  _ = if (scene.isReady msg) (world.page.set (id = "log"; html = "ready:" + msg.data.backend + ":" + msg.data.error)) (Ok 0)
+  _ = if (scene.isFrame msg) (scene.draw world "s" (view blend)) (Ok 0)
+  _ = if (scene.isTimes msg) (world.page.set (id = "times"; html = join "," (map (\t -> t.label + ":" + toString t.runs) msg.data.times) + ";" + (if msg.data.timed "timed" "untimed"))) (Ok 0)
+  n + 1
+
+main world =
+  a = split (default "auto-add" (world.argv |> (\a -> if (len a > 1) (Just (a.tail).head) Nothing))) "-"
+  backend = default "auto" (a |> (\x -> if (len x > 0) (Just x.head) Nothing))
+  blend = default "add" (a |> (\x -> if (len x > 1) (Just (x.tail).head) Nothing))
+  _ = scene.open world (id = "s"; width = 200; height = 100; fit = "none"; backend = backend)
+  _ = scene.mesh world "s" "box" (scene.box 1.0 1.0 1.0)
+  k = scene.labelled "doubling" (scene.kernel [] doubled)
+  _ = if (backend == "webgpu") (_runs world k) (Ok 0)
+  _ = scene.frames world "s" "tick"
+  world.page.serve (state = 0; step = step blend)
+_runs world k =
+  _ = scene.run world "s" k (from = (); out = "c"; n = 1000)
+  _ = scene.run world "s" k (from = (); out = "d"; n = 1000)
+  _ = scene.run world "s" k (from = (); out = "c"; n = 1000)
+  _ = scene.read world "s" "c"
+  scene.timing world "s" "t"
