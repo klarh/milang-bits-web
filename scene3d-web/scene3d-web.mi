@@ -33,9 +33,12 @@ _page = import' "scene.h" (())
 --   _ = scene.timing world "s" "t"
 --   ... (kind = "scene.times"; data = (id; name; times; frames; drawMs; timed))
 --
--- times are (label; ms; runs), summed since the last timing; drawMs the
--- frames' drawing, frames of them; timed whether the device has
--- timestamps (Chrome rounds them to 100 us: sums over many runs are fair).
+-- times are (label; ms; runs; total; perFrame) since the last timing: ms
+-- summed over the runs timed, runs of them, total all the runs (a run goes
+-- untimed while the timestamps' readbacks are all busy), perFrame the
+-- label's ms a frame (the timed mean, times total over frames); frames
+-- the draws; drawMs a draw's ms; timed whether the device has timestamps
+-- (Chrome rounds them to 100 us: sums over many runs are fair).
 -- A frame <- (blend = "add") (or "subtract") draws each item added to
 -- (taken from) what is there, with no depth test: densities seen through.
 

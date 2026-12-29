@@ -37,13 +37,20 @@
 // Runs are encoded as they come and submitted together, before anything
 // else the GPU does (a draw, a read, a buffer written or remade). Where
 // the device has timestamps, each run is timed: scene.timing (id; name)
-// posts "scene.times" (id; name; times: (label; ms; runs) each; frames;
-// drawMs) for the runs since the last, by their kernel's label ("kernel"
-// unless given). Chrome rounds timestamps to 100 us, at each end
+// posts "scene.times" (id; name; times: (label; ms; runs; total;
+// perFrame) each; frames; drawMs) for the runs since the last, by their
+// kernel's label ("kernel" unless given): ms over the runs timed, total
+// all of them (one goes untimed while the timestamps' buffers are all in
+// use), perFrame the label's ms a frame (the timed runs' mean times total
+// over frames, the draws); drawMs, a draw's, a frame. Chrome rounds timestamps to 100 us, at each end
 // independently, so a sum over many runs is fair and one run is not.
 // For tests: window.milangScene.pixel(id, x, y) draws the last frame again
 // and gives the pixel at x y (the canvas's units) as "r,g,b,a".
+// window.milangScene.wgsl(label): the WGSL of the last kernel made with
+// that label.
 const scenes = new Map();
+// (each label's last kernel's WGSL, for tests: milangScene.wgsl(label))
+const wgsls = new Map();
 const parentOf = (p) => (p && document.getElementById(p)) || document.getElementById("milang-page") || document.body;
 
 // ── matrices (column-major) ──
@@ -332,8 +339,13 @@ const initWebGPU = async (s) => {
   const QN = 2048, qset = timed ? device.createQuerySet({ type: "timestamp", count: QN }) : null;
   const qres = timed ? device.createBuffer({ size: QN * 8, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }) : null;
   const qback = timed ? [0, 1, 2].map(() => ({ buf: device.createBuffer({ size: QN * 8, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }), busy: false })) : [];
-  let sums = new Map(), drawMs = 0, drawn = 0;
+  // (sums: each label's timed runs' ms and count, and all its runs, timed
+  // or not (a run goes untimed while every readback buffer is in use);
+  // frames: all draws. A label's time a frame: ms / runs * total / frames)
+  let sums = new Map(), drawMs = 0, drawn = 0, frames = 0;
   const slot = (label) => {
+    if (label === "draw") frames++;
+    else { const o = sums.get(label) || { ms: 0, runs: 0, total: 0 }; o.total++; sums.set(label, o); }
     if (!timed || slots.length * 2 + 2 > QN || !qback.some((b) => !b.busy)) return undefined;
     slots.push(label);
     const k = slots.length - 1;
@@ -359,15 +371,16 @@ const initWebGPU = async (s) => {
         const ms = Number(t[2 * k + 1] - t[2 * k]) / 1e6;
         if (!(ms >= 0 && ms < 1e4)) return;
         if (label === "draw") { drawMs += ms; drawn++; return; }
-        const o = sums.get(label) || { ms: 0, runs: 0 };
+        const o = sums.get(label) || { ms: 0, runs: 0, total: 0 };
         o.ms += ms; o.runs++; sums.set(label, o);
       });
       back.buf.unmap(); back.busy = false;
     }, () => { back.busy = false; });
   };
   const times = () => {
-    const out = { times: [...sums].map(([label, o]) => ({ label, ms: o.ms, runs: o.runs })), frames: drawn, drawMs, timed };
-    sums = new Map(); drawMs = 0; drawn = 0;
+    const out = { times: [...sums].map(([label, o]) => ({ label, ms: o.ms, runs: o.runs, total: o.total, perFrame: o.runs && frames ? o.ms / o.runs * o.total / frames : 0 })),
+      frames, drawMs: drawn ? drawMs / drawn * frames : 0, timed };
+    sums = new Map(); drawMs = 0; drawn = 0; frames = 0;
     return out;
   };
   let ubuf = null, ubufSize = 0, bind = null, ubuf1 = null, bind1 = null, depth = null;
@@ -460,7 +473,11 @@ const initWebGPU = async (s) => {
   };
   const kernelOf = (k) => {
     const key = k.wgsl + "|" + k.ins.map((b) => b.ty).join(",") + "|" + k.outTy + "|" + k.uniforms.map((u) => u.name + ":" + u.ty).join(",");
-    if (!kernels.has(key)) kernels.set(key, device.createComputePipeline({ layout: "auto", compute: { module: moduleOf(kernelWgsl(k)), entryPoint: "main" } }));
+    if (!kernels.has(key)) {
+      const code = kernelWgsl(k);
+      wgsls.set(k.label || "kernel", code);
+      kernels.set(key, device.createComputePipeline({ layout: "auto", compute: { module: moduleOf(code), entryPoint: "main" } }));
+    }
     return kernels.get(key);
   };
   const run = (d) => {
@@ -786,6 +803,7 @@ milang.on("scene.pointer", (d) => {
 });
 
 window.milangScene = {
+  wgsl: (label) => wgsls.get(label),
   backend: (id) => { const s = scenes.get(id); return s && s.gfx ? s.gfx.name : null; },
   pixel: async (id, x, y) => {
     const s = scenes.get(id);
