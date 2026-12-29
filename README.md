@@ -9,8 +9,8 @@ is up to libraries like these, and others can sit beside them.
 
 Each library lives in its own directory and is imported as a `.mi`
 module. They use [milang-bits](https://github.com/klarh/milang-bits)'s
-`html` and `shader` (pinned in `deps.mi`). scene's shaders need milang 0.6.3
-or newer (0.6.4 compiles them much faster).
+`html` and `scene3d-core` (pinned in `deps.mi`). scene3d-web needs milang
+0.7.1 or newer.
 
 | Library | Description |
 |---------|-------------|
@@ -22,7 +22,7 @@ or newer (0.6.4 compiles them much faster).
 | **[canvas](canvas/)** | 2D drawing as display lists: a frame is a list of records (`fill`, `stroke`, `text`, `image` of shapes, with gradients; `translate`, `rotate`, `scale`, `alpha`, `blend`, `clip`, `shadow` around others), sent with `draw` or as a loom effect (`drawing`). `frames` sends a message each animation frame (paced: the next comes after this one is drawn), `pointer` pointer events in the canvas's own units. The canvas scales to the page and to the screen's pixel density. |
 | **[address](address/)** | The page's address: `read` its query (an `"address"` message: href, and the query's `(key; value)` pairs; `param` looks one up), `setQuery` to change it in place (no reload, no new history entry), so the address stays a link to what the page shows, and `copy` it to the clipboard. |
 | **[keys](keys/)** | The keyboard as messages (`listen`: each key going down or up, repeats left out), and a set of held keys to keep in a model: `update`, `down`, `axis` (-1, 0 or 1 from two sets of keys), `pressed`. |
-| **[scene](scene/)** | 3D, drawn with WebGPU where the browser has it and WebGL2 elsewhere, behind one interface: meshes (`box`, `sphere`, `torus`, `grid` (a height field), `meshOf`) are sent once, then each frame is a camera, a light, fog and a list of items (a mesh placed, turned, scaled and colored). An item can be placed by a milang function of its own per vertex (`vertex`: given the vertex and the model, view and projection matrices, it gives the clip position, and values of its own for the shading) and `shaded` by one per pixel, run on the GPU (translated by milang-bits' [shader](https://github.com/klarh/milang-bits/tree/main/shader) package), with `lit` for the usual lighting and `ops` for `+ - * /` of vectors and matrices. On WebGPU, buffers kept on the GPU are computed by milang kernels (`kernel`, `buffer`, `run`, `read`), and an item can be drawn once for each element of one (`instances`). Frames and pointers as for canvas. |
+| **[scene3d-web](scene3d-web/)** | milang-bits' [scene3d-core](https://github.com/klarh/milang-bits/tree/main/scene3d-core) drawn on the page, with WebGPU where the browser has it and WebGL2 elsewhere: meshes (`box`, `sphere`, `torus`, `grid` (a height field), `meshOf`) sent once, then each frame a camera, a light, fog and a list of items (a mesh placed, turned, scaled and colored). An item can be placed by a milang function of its own per vertex (`vertex`) and `shaded` by one per pixel, run on the GPU, with `lit` for the usual lighting and `ops` for `+ - * /` of vectors and matrices. On WebGPU, buffers kept on the GPU are computed by milang kernels (`kernel`, `buffer`, `run`, `read`), and an item can be drawn once for each element of one (`instances`). Frames and pointers as for canvas. The same program draws natively, in windows, with milang-bits' [scene3d-native](https://github.com/klarh/milang-bits/tree/main/scene3d-native): only the import differs. (Was `scene`.) |
 
 ```milang
 loom = import "loom/loom.mi"

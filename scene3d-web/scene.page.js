@@ -1,4 +1,4 @@
-// scene (milang-bits-web): 3-D scenes as values, drawn with WebGPU where
+// scene3d-web (milang-bits-web): scene3d's scenes, drawn with WebGPU where
 // the browser has it and WebGL2 otherwise (or as scene.open's backend
 // asks). Meshes are sent once; each frame sends what to draw: a camera, a
 // light, fog and items (a mesh with a place, turn, scale and colour).

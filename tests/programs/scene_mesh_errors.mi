@@ -1,6 +1,6 @@
 -- scene.mesh refuses lists of the wrong length (rather than drawing white,
 -- or computing normals in their place); the page shows what each gave
-scene = import "../../scene/scene.mi"
+scene = import "../../scene3d-web/scene3d-web.mi"
 
 tri = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
 sent world m = (world.task.try (\w -> scene.mesh w "s" "t" m)) ->

@@ -1,7 +1,7 @@
 -- scene: items shaded by functions of their own (the shader package): one
 -- split by x with a value from outside (a uniform), one by a loop, one
 -- lit as scene.lit lights; with the backend the page's argument asks for
-scene = import "../../scene/scene.mi"
+scene = import "../../scene3d-web/scene3d-web.mi"
 
 -- 0.2 red, g from outside, blue on the right half (x > 0)
 split g s = (r = 0.2; g = g; b = if (s.pos.x > 0.0) 1.0 0.0)

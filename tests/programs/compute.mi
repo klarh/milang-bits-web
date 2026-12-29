@@ -1,7 +1,7 @@
 -- scene: kernels on the GPU (WebGPU): particles falling for two steps
 -- (a to b, b to a), each reading a buffer of weights and a value from
 -- outside; integers from a kernel reading no buffers; both read back
-scene = import "../../scene/scene.mi"
+scene = import "../../scene3d-web/scene3d-web.mi"
 _l = import "std/list"
 shader = scene.shader
 {(+); (-); (*); (/)} = scene.ops

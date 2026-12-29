@@ -1,7 +1,7 @@
 -- scene: items drawn for each element of a buffer (WebGPU): red boxes at
 -- the vectors of one sent from here; green ones where a kernel's
 -- particles are, placed by a vertex function, coloured by their vel.x
-scene = import "../../scene/scene.mi"
+scene = import "../../scene3d-web/scene3d-web.mi"
 shader = scene.shader
 {(+); (-); (*); (/)} = scene.ops
 

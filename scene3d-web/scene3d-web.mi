@@ -1,0 +1,25 @@
+-- scene3d-web: scene3d's scenes drawn on a page, with WebGPU where the
+-- browser has it and WebGL2 otherwise (--target web)
+--
+--   scene = import "scene3d-web/scene3d-web.mi"
+--   main world =
+--     _ = scene.open world (id = "s"; width = 640; height = 360)
+--     _ = scene.mesh world "s" "ring" (scene.torus 1.0 0.15 32 12)
+--     _ = scene.draw world "s" (scene.frame (scene.camera [0.0, 1.0, 5.0] [0.0, 0.0, 0.0]) \
+--       [scene.item "ring" |> scene.colored 1.0 0.8 0.2 |> scene.turned 0.0 0.5 0.0])
+--
+-- Scenes, meshes, shading, vertex functions, kernels and the messages
+-- drawing them are milang-bits' scene3d-core (see there); this package
+-- re-exports it, and draws its messages on the page (scene.page.js). The
+-- same program draws in a window with milang-bits' scene3d-native.
+--
+-- On a page, open's scene is a canvas: fit "contain" (or "none"), in the
+-- element parent, backend "auto" (WebGPU, else WebGL2), "webgpu" or
+-- "webgl2". WebGL2 has no compute and draws an instanced item once.
+-- frames and pointer are as the canvas package's.
+
+_page = import' "scene.h" (())
+{scene3d} = import "../deps.mi"
+{shader; frame; camera; light; defaultLight; fog; noFog; item; at; turned; scaled; scaled3; colored; coloredA; unlit \
+; surface; shaded; lit; ops; vertexIn; vertex; instances; meshOf; box; sphere; torus; grid; kernel \
+; open; mesh; draw; skip; drawing; frames; stopFrames; pointer; buffer; run; read; isData; isReady; isFrame; isPointer} = scene3d

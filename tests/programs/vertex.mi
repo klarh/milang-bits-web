@@ -2,7 +2,7 @@
 -- (giving its clip position alone), one passing values of its own on to
 -- its shading (a float and an integer), one lifted by a matrix from
 -- outside, coloured and lit by what it gives
-scene = import "../../scene/scene.mi"
+scene = import "../../scene3d-web/scene3d-web.mi"
 {(+); (-); (*); (/)} = scene.ops
 
 h p = (x = p.x; y = p.y; z = p.z; w = 1.0)
