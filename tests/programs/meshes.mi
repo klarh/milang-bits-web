@@ -1,0 +1,37 @@
+-- scene: meshes beyond triangles (a triangle strip, lines), an item culled
+-- (its front faces: its back ones seen), and a mesh's own attributes read
+-- by a vertex function; with the backend the page's argument asks for
+scene = import "../../scene3d-web/scene3d-web.mi"
+sh = scene.shader
+{(+); (-); (*); (/)} = scene.ops
+
+-- (red facing the camera, blue facing away)
+sides s = (r = 1.0; g = 0.0; b = if s.front 0.0 1.0)
+h p = (x = p.x; y = p.y; z = p.z; w = 1.0)
+warm v = (clip = v.proj * (v.view * (v.model * h v.pos)); color = (r = v.heat; g = v.tint.y; b = 0.0; a = 1.0))
+square = [0.0 - 0.8, 0.0 - 0.8, 0.0, 0.8, 0.0 - 0.8, 0.0, 0.0 - 0.8, 0.8, 0.0, 0.8, 0.8, 0.0]
+strip = scene.meshOf square [] [] [0, 1, 2, 3] |> scene.topology "triangle-strip"
+line = scene.meshOf [0.0 - 6.0, 1.5, 0.0, 6.0, 1.5, 0.0] [] [] [0, 1] |> scene.topology "lines"
+quad = scene.meshOf square [] [] [0, 1, 2, 2, 1, 3] |> scene.attribute "heat" [1.0, 1.0, 1.0, 1.0] \
+  |> scene.attribute "tint" (map (\i -> (x = 0.0; y = 1.0; z = 0.0)) (range 0 4))
+view = scene.frame (scene.camera [0.0, 0.0, 5.0] [0.0, 0.0, 0.0]) \
+  [scene.item "strip" |> scene.at (0.0 - 3.0) 0.0 0.0 |> scene.colored 0.0 1.0 1.0 |> scene.unlit \
+  , scene.item "line" |> scene.unlit \
+  , scene.item "box" |> scene.culled "front" |> scene.shaded sides \
+  , scene.item "quad" |> scene.at 3.0 0.0 0.0 |> scene.unlit |> scene.attributes [sh.field "heat" sh.f32, sh.field "tint" (sh.vec 3)] |> scene.vertex warm] \
+  <- (clear = [0.0, 0.0, 0.0])
+
+step world n msg =
+  _ = if (scene.isReady msg) (world.page.set (id = "log"; html = "ready:" + msg.data.backend + ":" + msg.data.error)) (Ok 0)
+  _ = if (scene.isFrame msg) (scene.draw world "s" view) (Ok 0)
+  n + 1
+
+main world =
+  backend = default "auto" (world.argv |> (\a -> if (len a > 1) (Just (a.tail).head) Nothing))
+  _ = scene.open world (id = "s"; width = 200; height = 100; fit = "none"; backend = backend)
+  _ = scene.mesh world "s" "box" (scene.box 1.0 1.0 1.0)
+  _ = scene.mesh world "s" "strip" strip
+  _ = scene.mesh world "s" "line" line
+  _ = scene.mesh world "s" "quad" quad
+  _ = scene.frames world "s" "tick"
+  world.page.serve (state = 0; step = step)

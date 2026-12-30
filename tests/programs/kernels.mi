@@ -1,0 +1,96 @@
+-- scene: kernels beyond out[i] = f i (WebGPU): scatter, accumulate (with
+-- clear), bin, scan, order, tiled and sized, each read back and checked
+-- against the CPU's
+scene = import "../../scene3d-web/scene3d-web.mi"
+_l = import "std/list"
+sh = scene.shader
+{(+); (-); (*); (/)} = scene.ops
+
+at xs i = default 0 (_l.at xs i)
+sorted xs = _l.sort xs
+
+-- (a scatter: element i to 9 - i, but for 2, which goes nowhere)
+moved i b = (at = if (i == 2) (0 - 1) (9 - i); val = float i * 2.0 + b.w 0)
+-- (accumulate: counts of i % 4, and a maximum)
+counted i b = (at = i % 4; val = 1)
+biggest i b = (at = 0; val = UInt' 32 ((i * 37) % 101))
+-- (bins: i % 3, four a bin)
+binned i b = i % 3
+-- (sums so far)
+ones i b = 1
+halves i b = 0.5
+plus i b = i + 1
+-- (order: of a scrambled key, i32 and f32 keys below 0 too)
+scrambled i = (i * 7919) % 1009
+keyU i b = UInt' 32 (scrambled i % 50)
+keyI i b = 500 - scrambled i
+keyF i b = float (scrambled i) * 0.25 - 100.0
+-- (all pairs: element i, i times the sum of src)
+paired i j e b = (s = e * float i; n = 1.0)
+added x y = (s = x.s + y.s; n = x.n + y.n)
+doubled i b = i * 2
+
+el2 data k = default (s = 0.0; n = 0.0) (_l.at data k)
+el data k = default (key = 0; index = 0 - 1) (_l.at data k)
+ordered key n data = len data == n && (fold (\acc e -> (ok = acc.ok && acc.last <= e.key; last = e.key)) (ok = 1; last = 0.0 - 1000000000.0) data).ok \
+  && all (\e -> e.key == key e.index ()) data && _perm n (map (\e -> e.index) data)
+-- (n indices, each once: their sums, and sums of squares, as 0 to n - 1's)
+_perm n xs = all (\x -> x >= 0 && x < n) xs && fold (\a x -> a + x) 0 xs == n * (n - 1) / 2 \
+  && fold (\a x -> a + x * x) 0 xs == (n - 1) * n * (2 * n - 1) / 6
+verdict name data = name ->
+  "dst" = data == [0.0, 0.0, 0.0, 0.0, 0.0, 9.0, 7.0, 0.0, 3.0, 1.0]
+  "hist" = data == [3, 3, 2, 2]
+  "top" = data == [100]
+  "counts" = data == [4, 3, 3]
+  "slots" = sorted (_l.take 4 data) == [0, 3, 6, 9] && sorted (_l.take 3 (_l.drop 4 data)) == [1, 4, 7] && sorted (_l.take 3 (_l.drop 8 data)) == [2, 5, 8]
+  "small" = data == [0, 1, 3, 6, 10, 15]
+  "big" = len data == 100001 && at data 100000 == 100000 && at data 77777 == 77777
+  "half" = len data == 1001 && at data 1000 == 500.0 && at data 3 == 1.5
+  "ou" = ordered keyU 1000 data
+  "oi" = ordered keyI 300 data
+  "of" = ordered keyF 70000 data
+  "pairs" = len data == 70 && all (\i -> (el2 data i).s == float i * 19900.0 && (el2 data i).n == 200.0) (range 0 70)
+  "twice" = data == map (\i -> i * 2) (range 0 300)
+  _ = 0
+
+step world log msg =
+  _ = if (scene.isReady msg) (world.page.set (id = "ready"; html = "ready:" + msg.data.backend + ":" + msg.data.error)) (Ok 0)
+  log2 = if (scene.isData msg) (log + msg.data.name + "=" + (if (verdict msg.data.name msg.data.data) "ok" (toString (_l.take 12 msg.data.data))) + msg.data.error + "|") log
+  _ = world.page.set (id = "log"; html = log2)
+  log2
+
+main world =
+  _ = scene.open world (id = "s"; width = 100; height = 50; fit = "none"; backend = "webgpu")
+  w = [sh.field "w" sh.f32]
+  _ = scene.buffer world "s" "w" sh.f32 [1.0]
+  _ = scene.buffer world "s" "dst" sh.f32 (map (\i -> 0.0) (range 0 10))
+  _ = scene.run world "s" (scene.scatter w moved) (from = (w = "w"); out = "dst"; n = 5)
+  _ = scene.read world "s" "dst"
+  _ = scene.buffer world "s" "hist" sh.i32 [9, 9, 9, 9]
+  _ = scene.clear world "s" "hist"
+  _ = scene.run world "s" (scene.accumulate "add" [] counted) (from = (); out = "hist"; n = 10)
+  _ = scene.read world "s" "hist"
+  _ = scene.buffer world "s" "top" sh.u32 [0]
+  _ = scene.run world "s" (scene.accumulate "max" [] biggest) (from = (); out = "top"; n = 500)
+  _ = scene.read world "s" "top"
+  _ = scene.run world "s" (scene.bin [] binned 4) (from = (); out = "slots"; counts = "counts"; n = 10; cells = 3)
+  _ = scene.read world "s" "counts"
+  _ = scene.read world "s" "slots"
+  _ = scene.run world "s" (scene.scan [] plus) (from = (); out = "small"; n = 5)
+  _ = scene.read world "s" "small"
+  _ = scene.run world "s" (scene.scan [] ones) (from = (); out = "big"; n = 100000)
+  _ = scene.read world "s" "big"
+  _ = scene.run world "s" (scene.scan [] halves) (from = (); out = "half"; n = 1000)
+  _ = scene.read world "s" "half"
+  _ = scene.run world "s" (scene.order [] keyU) (from = (); out = "ou"; n = 1000)
+  _ = scene.read world "s" "ou"
+  _ = scene.run world "s" (scene.order [] keyI) (from = (); out = "oi"; n = 300)
+  _ = scene.read world "s" "oi"
+  _ = scene.run world "s" (scene.order [] keyF) (from = (); out = "of"; n = 70000)
+  _ = scene.read world "s" "of"
+  _ = scene.buffer world "s" "pts" sh.f32 (map float (range 0 200))
+  _ = scene.run world "s" (scene.tiled [sh.field "src" sh.f32] "src" paired added) (from = (src = "pts"); out = "pairs"; n = 70)
+  _ = scene.read world "s" "pairs"
+  _ = scene.run world "s" (scene.sized 128 (scene.kernel [] doubled)) (from = (); out = "twice"; n = 300)
+  _ = scene.read world "s" "twice"
+  world.page.serve (state = ""; step = step)

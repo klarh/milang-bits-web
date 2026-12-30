@@ -121,25 +121,30 @@ const meshArrays = (d) => {
   let nor = new Float32Array(d.normals);
   if (nor.length !== pos.length) {
     nor = new Float32Array(pos.length);
-    for (let i = 0; i + 2 < idx.length; i += 3) {
+    for (let i = 0; i + 2 < idx.length && (d.topology || "triangles") === "triangles"; i += 3) {
       const [a, b, c] = [idx[i], idx[i + 1], idx[i + 2]];
       const pa = [pos[a * 3], pos[a * 3 + 1], pos[a * 3 + 2]];
       const fn = cross(sub([pos[b * 3], pos[b * 3 + 1], pos[b * 3 + 2]], pa), sub([pos[c * 3], pos[c * 3 + 1], pos[c * 3 + 2]], pa));
       for (const v of [a, b, c]) for (let k = 0; k < 3; k++) nor[v * 3 + k] += fn[k];
     }
-    for (let v = 0; v < n; v++) { const q = norm([nor[v * 3], nor[v * 3 + 1], nor[v * 3 + 2]]); nor.set(q, v * 3); }
+    for (let v = 0; v < n; v++) { const q = norm([nor[v * 3], nor[v * 3 + 1], nor[v * 3 + 2]]); nor.set(q[0] || q[1] || q[2] ? q : [0, 0, 1], v * 3); }
   }
   let col = new Float32Array(d.colors);
   if (col.length !== pos.length) col = new Float32Array(pos.length).fill(1);
-  return { pos, nor, col, idx };
+  const attrs = (d.attrs || []).map((a) => ({ name: a.name, k: a.data.length / n, data: new Float32Array(a.data) }));
+  return { pos, nor, col, idx, attrs };
 };
+// (an item's attributes, as its vertex stage takes them: (name; id; k))
+const attrsOf = (it) => (it.vert && it.attrs ? it.attrs : []);
+const FMT = ["", "float32", "float32x2", "float32x3", "float32x4"];
+const TOPO = { triangles: "triangle-list", lines: "line-list", points: "point-list", "line-strip": "line-strip", "triangle-strip": "triangle-strip" };
 
 // ── an item's own stages: their uniforms' layout (WGSL's, for a uniform
 // buffer) and values, and a key for its pipeline ──
 const UTYPES = { float: ["f32", 4, 4, 1], int: ["i32", 4, 4, 1], vec2: ["vec2f", 8, 8, 2], vec3: ["vec3f", 16, 12, 3], vec4: ["vec4f", 16, 16, 4],
                  mat2: ["mat2x2f", 8, 16, 4], mat3: ["mat3x3f", 16, 48, 12], mat4: ["mat4x4f", 16, 64, 16] };
 const ownOf = (it) => [...(it.vert ? it.vert.uniforms : []), ...(it.shade ? it.shade.uniforms : [])];
-const stagesKey = (it) => (it.inst ? it.inst.ty + ":" + it.inst.pos + "|" : "") + (it.vert ? it.vert.wgsl : "") + "|" + (it.shade ? it.shade.wgsl + "|" + it.shade.n : "") + "|" +
+const stagesKey = (it) => attrsOf(it).map((a) => a.id + a.k).join(",") + "|" + (it.inst ? it.inst.ty + ":" + it.inst.pos + "|" : "") + (it.vert ? it.vert.wgsl : "") + "|" + (it.shade ? it.shade.wgsl + "|" + it.shade.n : "") + "|" +
   ownOf(it).map((u) => u.name + ":" + u.ty).join(",");
 const extrasOf = (vert) => (vert ? vert.outs.filter((o) => !o.std) : []);
 const layoutOf = (own) => {
@@ -235,14 +240,14 @@ const wgslOf = (it) => {
   const placed = inst && !vert && inst.pos ? "  let e = mgi[ii];\n  o.w = o.w + " + inst.pos + ";\n  o.pos = u.proj * (u.view * vec4f(o.w, 1.0));\n" : "";
   const vs = WGSL_U + vo + insts + (vert ? own + vert.wgsl : "") + `
 @vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) c: vec3f, @builtin(vertex_index) vi: u32,
-              @builtin(instance_index) ii: u32) -> VO {
+              @builtin(instance_index) ii: u32` + attrsOf(it).map((a, k) => ", @location(" + (3 + k) + ") a" + a.id + ": " + (a.k === 1 ? "f32" : "vec" + a.k + "f")).join("") + `) -> VO {
   var o: VO;
   o.pos = u.mvp * vec4f(p, 1.0);
   o.n = (u.model * vec4f(n, 0.0)).xyz;
   o.c = vec4f(c, 1.0) * u.color;
   o.w = (u.model * vec4f(p, 1.0)).xyz;
 ` + placed + (vert ? "  let r = mg_vertex(Vertex(p, n, o.c, i32(vi), u.model, u.view, u.proj, u.eye.xyz" +
-    (inst ? ", mgi[ii], i32(ii)" : "") + "));\n" + outs : "") + `  return o;
+    (inst ? ", mgi[ii], i32(ii)" : "") + attrsOf(it).map((a) => ", a" + a.id).join("") + "));\n" + outs : "") + `  return o;
 }`;
   const fog = `
 fn mg_fog(c: vec3f, w: vec3f) -> vec3f {
@@ -254,12 +259,16 @@ fn mg_fog(c: vec3f, w: vec3f) -> vec3f {
   return rgb;
 }
 `;
-  const fs = WGSL_U + vo + fog + (shade ? own + shade.wgsl + `
-@fragment fn fs(i: VO) -> @location(0) vec4f {
-  let s = Surface(i.w, normalize(i.n), i.c, u.eye.xyz, normalize(u.light.xyz), u.lightColor.rgb, u.lightColor.w` +
+  // (a shading function's colour: of its result, or the record's color;
+  // and its depth, and whether it is discarded)
+  const col = shade && (shade.whole === 0 ? "r.mcolor" : "r");
+  const fs = WGSL_U + vo + fog + (shade ? own + shade.wgsl + (shade.depth ? "\nstruct FO { @location(0) c: vec4f, @builtin(frag_depth) d: f32 }" : "") + `
+@fragment fn fs(i: VO, @builtin(front_facing) ff: bool) -> ` + (shade.depth ? "FO" : "@location(0) vec4f") + ` {
+  let s = Surface(i.w, normalize(i.n), i.c, u.eye.xyz, normalize(u.light.xyz), u.lightColor.rgb, u.lightColor.w, ff, i.pos.xyz, u.view, u.proj` +
     shade.extras.map((id) => ", i.x" + id).join("") + `);
-  let o = mg_shade(s);
-  return ` + (shade.n === 4 ? "vec4f(mg_fog(o.rgb, i.w), o.a);" : "vec4f(mg_fog(o, i.w), i.c.a);") + `
+  let r = mg_shade(s);` + (shade.discard ? "\n  if (r.mdiscard) { discard; }" : "") + `
+  let c = ` + (shade.n === 4 ? "vec4f(mg_fog(" + col + ".rgb, i.w), " + col + ".a);" : "vec4f(mg_fog(" + col + ", i.w), i.c.a);") + `
+  return ` + (shade.depth ? "FO(c, r.mdepth);" : "c;") + `
 }` : `
 @fragment fn fs(i: VO) -> @location(0) vec4f {
   var rgb = i.c.rgb;
@@ -327,8 +336,8 @@ const initWebGPU = async (s) => {
     return instBinds.get(buf);
   };
   const pipelines = new Map();
-  const pipeline = (fmt, it, blend) => {
-    const key = fmt + "|" + blend + "|" + stagesKey(it);
+  const pipeline = (fmt, it, blend, topo) => {
+    const key = fmt + "|" + blend + "|" + topo + "|" + (it.cull || "none") + "|" + stagesKey(it);
     if (!pipelines.has(key)) {
       const over = blend === "add" || blend === "subtract", op = blend === "subtract" ? "reverse-subtract" : "add";
       const vb = (loc) => ({ arrayStride: 12, attributes: [{ shaderLocation: loc, offset: 0, format: "float32x3" }] });
@@ -336,12 +345,14 @@ const initWebGPU = async (s) => {
       const own = ownOf(it).length;
       pipelines.set(key, device.createRenderPipeline({
         layout: device.createPipelineLayout({ bindGroupLayouts: it.inst ? [layout, own ? layout1 : layoutNone, layout2] : own ? [layout, layout1] : [layout] }),
-        vertex: { module: moduleOf(code.vs), entryPoint: "vs", buffers: [vb(0), vb(1), vb(2)] },
+        vertex: { module: moduleOf(code.vs), entryPoint: "vs", buffers: [vb(0), vb(1), vb(2), ...attrsOf(it).map((a, k) =>
+          ({ arrayStride: 4 * a.k, attributes: [{ shaderLocation: 3 + k, offset: 0, format: FMT[a.k] }] }))] },
         fragment: { module: moduleOf(code.fs), entryPoint: "fs", targets: [{ format: fmt, blend: over ? {
           color: { srcFactor: "src-alpha", dstFactor: "one", operation: op }, alpha: { srcFactor: "one", dstFactor: "one", operation: "add" } } : {
           color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" },
           alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" } } }] },
-        primitive: { topology: "triangle-list", cullMode: "none" },
+        primitive: { topology: TOPO[topo], cullMode: it.cull || "none", frontFace: "ccw",
+                     ...(topo.endsWith("strip") ? { stripIndexFormat: "uint32" } : {}) },
         depthStencil: { format: "depth24plus", depthWriteEnabled: !over, depthCompare: over ? "always" : "less" },
         multisample: { count: SAMPLES },
       }));
@@ -448,12 +459,17 @@ const initWebGPU = async (s) => {
     });
     items.forEach((it, i) => {
       const m = meshes.get(it.mesh);
-      pass.setPipeline(pipeline(fmt, it, fr.blend || "alpha"));
+      pass.setPipeline(pipeline(fmt, it, fr.blend || "alpha", m.topology));
       pass.setBindGroup(0, bind, [i * 512]);
       if (ownOf(it).length) pass.setBindGroup(1, bind1, [i * 256]);
       else if (it.inst) pass.setBindGroup(1, bindNone);
       if (it.inst) pass.setBindGroup(2, instBind(bufs.get(it.inst.name).buf));
       pass.setVertexBuffer(0, m.pos); pass.setVertexBuffer(1, m.nor); pass.setVertexBuffer(2, m.col);
+      attrsOf(it).forEach((a, k) => {
+        const b = m.attrs.get(a.name);
+        if (!b || b.k !== a.k) throw new Error("scene: mesh " + it.mesh + " has no attribute " + a.name + " of " + a.k + " numbers a vertex");
+        pass.setVertexBuffer(3 + k, b.buf);
+      });
       pass.setIndexBuffer(m.idx, "uint32");
       pass.drawIndexed(m.count, it.inst ? bufs.get(it.inst.name).n : 1);
     });
@@ -475,57 +491,244 @@ const initWebGPU = async (s) => {
     bufs.set(name, { buf, layout: L, n, stride, sig: sigOf(L) });
     return buf;
   };
+  // (a kernel's WGSL: its ins, its out (declared as decl says: atomics for
+  // accumulate's), its uniforms, mg_n (how many it runs for) where its
+  // entry reads it, its functions and its entry)
+  const OPS = { add: "atomicAdd", min: "atomicMin", max: "atomicMax", and: "atomicAnd", or: "atomicOr", xor: "atomicXor" };
   const kernelWgsl = (k) => {
-    const own = layoutOf(k.uniforms), last = k.ins.length + 1;
+    const own = layoutOf(k.uniforms), m = k.ins.length, S = k.size || 64, main = k.main || entryOf(k, S);
+    const outTy = k.kind === "accumulate" ? "atomic<" + k.outTy + ">" : k.kind === "order" ? "vec2u" : k.outTy;
     return k.ins.map((b, j) => "@group(0) @binding(" + j + ") var<storage, read> mgb_" + b.id + ": array<" + b.ty + ">;\n").join("") +
-      "@group(0) @binding(" + k.ins.length + ") var<storage, read_write> mg_out: array<" + k.outTy + ">;\n" +
+      "@group(0) @binding(" + m + ") var<storage, read_write> mg_out: array<" + outTy + ">;\n" +
       (own.fields.length ? "struct MgU { " + own.fields.map((f) => "u_" + f.name + ": " + f.wgsl + ",").join(" ") + " }\n" +
-        "@group(0) @binding(" + last + ") var<uniform> mgu: MgU;\n" : "") + k.wgsl + "\n" + (k.main || `
-@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(num_workgroups) nw: vec3u) {
-  let i = g.x + g.y * nw.x * 64u;
-  if (i >= arrayLength(&mg_out)) { return; }` + k.ins.map((b) => `
-  _ = arrayLength(&mgb_` + b.id + `);`).join("") + `
-  mg_out[i] = mg_kernel(i32(i));
-}`);
+        "@group(0) @binding(" + (m + 1) + ") var<uniform> mgu: MgU;\n" : "") +
+      (main.includes("mg_n") ? "@group(0) @binding(" + (m + 2) + ") var<uniform> mg_n: vec4u;\n" : "") +
+      (k.kind === "bin" ? "@group(0) @binding(" + (m + 3) + ") var<storage, read_write> mg_counts: array<atomic<i32>>;\n" : "") +
+      k.wgsl + "\n" + main;
   };
-  const kernelOf = (k) => {
-    const key = k.wgsl + "|" + (k.main || "") + "|" + k.ins.map((b) => b.ty).join(",") + "|" + k.outTy + "|" + k.uniforms.map((u) => u.name + ":" + u.ty).join(",");
-    if (!kernels.has(key)) {
-      const code = kernelWgsl(k);
-      wgsls.set(k.label || "kernel", code);
-      kernels.set(key, device.createComputePipeline({ layout: "auto", compute: { module: moduleOf(code), entryPoint: "main" } }));
+  const touch = (k) => k.ins.map((b) => "\n  _ = arrayLength(&mgb_" + b.id + ");").join("");
+  // (the order's keys as u32s in their order, and back)
+  const KEYS = {
+    u32: ["k", "x"], i32: ["bitcast<u32>(k) ^ 0x80000000u", "bitcast<i32>(x ^ 0x80000000u)"],
+    f32: ["select(bitcast<u32>(k) | 0x80000000u, ~bitcast<u32>(k), (bitcast<u32>(k) & 0x80000000u) != 0u)",
+          "bitcast<f32>(select(~x, x ^ 0x80000000u, (x & 0x80000000u) != 0u))"] };
+  const entryOf = (k, S) => {
+    const head = `
+@compute @workgroup_size(${S}) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(num_workgroups) nw: vec3u` +
+      (k.kind === "tiled" ? ", @builtin(local_invocation_index) l: u32" : "") + `) {
+  let i = g.x + g.y * nw.x * ${S}u;`;
+    switch (k.kind) {
+      case "scatter": case "accumulate": return head + `
+  if (i >= mg_n.x) { return; }` + touch(k) + `
+  let r = mg_kernel(i32(i));
+  if (r.mat >= 0 && u32(r.mat) < arrayLength(&mg_out)) { ` +
+        (k.kind === "scatter" ? "mg_out[r.mat] = r.mval;" : "_ = " + OPS[k.op] + "(&mg_out[r.mat], r.mval);") + ` }
+}`;
+      case "bin": return head + `
+  if (i >= mg_n.x) { return; }` + touch(k) + `
+  _ = arrayLength(&mg_out);
+  let c = mg_kernel(i32(i));
+  if (c >= 0 && u32(c) < arrayLength(&mg_counts)) {
+    let s = atomicAdd(&mg_counts[c], 1);
+    if (s < ${k.cap}) { mg_out[c * ${k.cap} + s] = i32(i); }
+  }
+}`;
+      case "scan": return head + `
+  if (i >= arrayLength(&mg_out)) { return; }` + touch(k) + `
+  if (i < mg_n.x) { mg_out[i] = mg_kernel(i32(i)); } else { mg_out[i] = ${k.key}(0); }
+}`;
+      case "order": return head + `
+  if (i >= arrayLength(&mg_out)) { return; }` + touch(k) + `
+  if (i < mg_n.x) { let k = mg_kernel(i32(i)); mg_out[i] = vec2u(${KEYS[k.key][0]}, i); } else { mg_out[i] = vec2u(0xffffffffu, 0xffffffffu); }
+}`;
+      case "tiled": return `
+var<workgroup> mg_tile: array<${k.srcTy}, ${S}>;` + head + `
+  let live = i < arrayLength(&mg_out);
+  let m = arrayLength(&mgb_${k.src});` + touch(k) + `
+  var acc: ${k.outTy};
+  for (var t = 0u; t < m; t += ${S}u) {
+    if (t + l < m) { mg_tile[l] = mgb_${k.src}[t + l]; }
+    workgroupBarrier();
+    if (live) {
+      let e = min(${S}u, m - t);
+      for (var q = 0u; q < e; q++) { acc = mg_combine(acc, mg_kernel(i32(i), i32(t + q), mg_tile[q])); }
     }
-    return kernels.get(key);
+    workgroupBarrier();
+  }
+  if (live) { mg_out[i] = acc; }
+}`;
+      default: return head + `
+  if (i >= arrayLength(&mg_out)) { return; }` + touch(k) + `
+  mg_out[i] = mg_kernel(i32(i));
+}`;
+    }
+  };
+  const pipeOf = (code, label) => {
+    if (!kernels.has(code)) {
+      wgsls.set(label, code);
+      kernels.set(code, device.createComputePipeline({ layout: "auto", compute: { module: moduleOf(code), entryPoint: "main" } }));
+    }
+    return kernels.get(code);
+  };
+  // (past maxComputeWorkgroupsPerDimension workgroups, rows of them)
+  const grid = (groups, n) => {
+    const maxG = device.limits.maxComputeWorkgroupsPerDimension, gx = Math.max(1, Math.min(groups, maxG)), gy = Math.ceil(groups / gx);
+    if (gy > maxG) throw new Error("scene.run: " + n + " elements are more than a dispatch can have");
+    return [gx, gy];
+  };
+  const dispatch = (label, pipe, entries, groups, n) => {
+    const pass = encoder().beginComputePass({ timestampWrites: slot(label) });
+    pass.setPipeline(pipe);
+    pass.setBindGroup(0, device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries }));
+    const [gx, gy] = grid(groups, n);
+    pass.dispatchWorkgroups(gx, gy);
+    pass.end();
+  };
+  // (a buffer for this run's work: gone once it has run)
+  const temp = (bytes, usage) => { const b = device.createBuffer({ size: Math.max(16, bytes), usage: usage || STORE }); ubs.push(b); return b; };
+  const meta = (...xs) => { const b = buffer(new Uint32Array([...xs, 0, 0, 0, 0].slice(0, 4)), GPUBufferUsage.UNIFORM); ubs.push(b); return b; };
+  const existing = (name, k) => {
+    const have = bufs.get(name);
+    if (!have) throw new Error("scene.run: buffer " + name + " is made beforehand (a scatter or accumulate writes into it)");
+    if (have.sig !== sigOf(k.out)) throw new Error("buffer " + name + " holds " + have.sig + ", not the " + sigOf(k.out) + " the kernel writes");
+    return have.buf;
   };
   const run = (d) => {
-    const k = d.kernel, ins = k.ins.map((b) => {
+    const k = d.kernel, label = k.label || "kernel", S = k.size || 64, ins = k.ins.map((b) => {
       const name = d.from[b.name], have = bufs.get(name);
       if (!have) throw new Error("no buffer " + name + " (for " + b.name + ")");
       if (have.sig !== sigOf(b.layout)) throw new Error("buffer " + name + " holds " + have.sig + ", not the " + sigOf(b.layout) + " " + b.name + " is");
-      if (name === d.out) throw new Error("buffer " + name + " is read and written by one run: run two in turn");
+      if (name === d.out || name === d.counts) throw new Error("buffer " + name + " is read and written by one run: run two in turn");
       return have.buf;
     });
-    const out = keep(d.out, k.out, d.n, null), pipe = kernelOf(k), entries = ins.map((b, j) => ({ binding: j, resource: { buffer: b } }));
-    entries.push({ binding: ins.length, resource: { buffer: out } });
-    // (its uniforms: a buffer for this run, gone once it has run)
-    let ub = null;
+    const pow2 = (x) => { let p = 256; while (p < x) p *= 2; return p; };
+    const n = d.n, count = k.kind === "scan" ? n + 1 : k.kind === "order" ? pow2(n) : k.kind === "bin" ? d.cells * k.cap : n;
+    // (buffers kept made first: making one submits what is encoded, and
+    // this run's temporary buffers with it)
+    const res = k.kind === "order" ? keep(d.out, k.out, n, null) : null;
+    const counts = k.kind === "bin" ? keep(d.counts, { k: "i", n: 1, fields: [] }, d.cells, null) : null;
+    const out = k.kind === "scatter" || k.kind === "accumulate" ? existing(d.out, k)
+      : k.kind === "order" ? temp(count * 8) : keep(d.out, k.out, count, null);
+    const code = kernelWgsl(k), pipe = pipeOf(code, label), entries = ins.map((b, j) => ({ binding: j, resource: { buffer: b } }));
+    entries.push({ binding: ins.length, resource: k.kind === "order" ? { buffer: out, size: count * 8 } : { buffer: out } });
     if (k.uniforms.length) {
       const lay = layoutOf(k.uniforms), f32 = new Float32Array(Math.max(4, lay.size / 4));
       packInto(f32, 0, k.uniforms);
-      ub = buffer(f32, GPUBufferUsage.UNIFORM);
+      const ub = buffer(f32, GPUBufferUsage.UNIFORM);
+      ubs.push(ub);
       entries.push({ binding: ins.length + 1, resource: { buffer: ub } });
     }
-    const pass = encoder().beginComputePass({ timestampWrites: slot(k.label || "kernel") });
-    pass.setPipeline(pipe);
-    pass.setBindGroup(0, device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries }));
-    // (past maxComputeWorkgroupsPerDimension workgroups, rows of them; a
-    // reducing kernel's, an element a workgroup)
-    const groups = Math.ceil(d.n / (k.per || 64)), maxG = device.limits.maxComputeWorkgroupsPerDimension;
-    const gx = Math.min(groups, maxG), gy = Math.ceil(groups / gx);
-    if (gy > maxG) throw new Error("scene.run: " + d.n + " elements are more than a dispatch can have");
-    pass.dispatchWorkgroups(gx, gy);
-    pass.end();
-    if (ub) ubs.push(ub);
+    if (code.includes("var<uniform> mg_n")) entries.push({ binding: ins.length + 2, resource: { buffer: meta(n) } });
+    if (k.kind === "bin") {
+      encoder().clearBuffer(counts);
+      entries.push({ binding: ins.length + 3, resource: { buffer: counts } });
+    }
+    const threads = k.kind === "tiled" ? Math.max(n, 0) : k.kind === "scan" || k.kind === "order" ? count : n;
+    // (a reducing kernel's: an element a workgroup)
+    dispatch(label, pipe, entries, k.per ? Math.ceil(n / k.per) : Math.ceil(threads / S), n);
+    if (k.kind === "scan") scanIn(label, out, count, k.key);
+    if (k.kind === "order") {
+      bitonic(label, out, count);
+      const code = "struct MgOrdered { mkey: " + k.key + ", mindex: i32, }\n" +
+        "@group(0) @binding(0) var<storage, read> p: array<vec2u>;\n@group(0) @binding(1) var<storage, read_write> o: array<MgOrdered>;\n" +
+        "@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(num_workgroups) nw: vec3u) {\n" +
+        "  let i = g.x + g.y * nw.x * 64u;\n  if (i >= arrayLength(&o)) { return; }\n  let x = p[i].x;\n" +
+        "  o[i] = MgOrdered(" + KEYS[k.key][1] + ", i32(p[i].y));\n}";
+      dispatch(label, pipeOf(code, label + " (order)"), [{ binding: 0, resource: { buffer: out, size: count * 8 } }, { binding: 1, resource: { buffer: res } }], Math.ceil(n / 64), n);
+    }
+  };
+  // (sums so far, in place, of a buffer of count numbers of type t: each
+  // workgroup's 256, their sums' sums so far (the same, again, of them),
+  // added to each)
+  const scanCode = (t) => `
+@group(0) @binding(0) var<storage, read_write> d: array<${t}>;
+@group(0) @binding(1) var<storage, read_write> sums: array<${t}>;
+var<workgroup> sh: array<${t}, 512>;
+@compute @workgroup_size(256) fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l: u32, @builtin(num_workgroups) nw: vec3u) {
+  let b = wg.x + wg.y * nw.x;
+  let i = b * 256u + l;
+  let n = arrayLength(&d);
+  var v: ${t};
+  if (i < n) { v = d[i]; }
+  sh[l] = v;
+  workgroupBarrier();
+  // (from one half of sh to the other, a step at a time)
+  var src = 0u;
+  for (var o = 1u; o < 256u; o = o * 2u) {
+    var s = sh[src + l];
+    if (l >= o) { s = s + sh[src + l - o]; }
+    sh[256u - src + l] = s;
+    workgroupBarrier();
+    src = 256u - src;
+  }
+  if (i < n) { if (l == 0u) { d[i] = ${t}(0); } else { d[i] = sh[src + l - 1u]; } }
+  if (l == 255u && b < arrayLength(&sums)) { sums[b] = sh[src + 255u]; }
+}`;
+  const addCode = (t) => `
+@group(0) @binding(0) var<storage, read_write> d: array<${t}>;
+@group(0) @binding(1) var<storage, read> sums: array<${t}>;
+@compute @workgroup_size(256) fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l: u32, @builtin(num_workgroups) nw: vec3u) {
+  let b = wg.x + wg.y * nw.x;
+  let i = b * 256u + l;
+  if (i < arrayLength(&d)) { d[i] = d[i] + sums[b]; }
+}`;
+  const scanIn = (label, buf, count, t) => {
+    const blocks = Math.ceil(count / 256), sums = temp(blocks * 4);
+    const ent = [{ binding: 0, resource: { buffer: buf, size: count * 4 } }, { binding: 1, resource: { buffer: sums, size: blocks * 4 } }];
+    dispatch(label, pipeOf(scanCode(t), label + " (scan)"), ent, blocks, count);
+    if (blocks > 1) {
+      scanIn(label, sums, blocks, t);
+      dispatch(label, pipeOf(addCode(t), label + " (scan add)"), ent, blocks, count);
+    }
+  };
+  // (a bitonic sort of count (a power of two, 256 or more) pairs of u32s,
+  // in place: within a workgroup's 256 in its memory, between them
+  // through the buffer)
+  const LESS = "fn mg_less(a: vec2u, b: vec2u) -> bool { return a.x < b.x || (a.x == b.x && a.y < b.y); }\n";
+  const localCode = (full) => LESS + `
+@group(0) @binding(0) var<storage, read_write> p: array<vec2u>;
+@group(0) @binding(1) var<uniform> kj: vec4u;
+var<workgroup> sh: array<vec2u, 256>;
+@compute @workgroup_size(256) fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l: u32, @builtin(num_workgroups) nw: vec3u) {
+  let base = (wg.x + wg.y * nw.x) * 256u;
+  sh[l] = p[base + l];
+  _ = kj.x;
+  workgroupBarrier();
+  for (var k = ${full ? "2u" : "kj.x"}; k <= ${full ? "256u" : "kj.x"}; k = k * 2u) {
+    for (var j = ${full ? "k / 2u" : "128u"}; j > 0u; j = j / 2u) {
+      let o = l ^ j;
+      if (o > l) {
+        let a = sh[l];
+        let b = sh[o];
+        let up = ((base + l) & k) == 0u;
+        if (mg_less(b, a) == up) { sh[l] = b; sh[o] = a; }
+      }
+      workgroupBarrier();
+    }
+  }
+  p[base + l] = sh[l];
+}`;
+  const globalCode = LESS + `
+@group(0) @binding(0) var<storage, read_write> p: array<vec2u>;
+@group(0) @binding(1) var<uniform> kj: vec4u;
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(num_workgroups) nw: vec3u) {
+  let i = g.x + g.y * nw.x * 256u;
+  let o = i ^ kj.y;
+  if (o > i && o < arrayLength(&p)) {
+    let a = p[i];
+    let b = p[o];
+    let up = (i & kj.x) == 0u;
+    if (mg_less(b, a) == up) { p[i] = b; p[o] = a; }
+  }
+}`;
+  const bitonic = (label, buf, count) => {
+    const ent = (k, j) => [{ binding: 0, resource: { buffer: buf, size: count * 8 } }, { binding: 1, resource: { buffer: meta(k, j) } }];
+    const groups = count / 256;
+    dispatch(label, pipeOf(localCode(true), label + " (sort)"), ent(0, 0), groups, count);
+    for (let k = 512; k <= count; k *= 2) {
+      for (let j = k / 2; j >= 256; j /= 2) dispatch(label, pipeOf(globalCode, label + " (sort, between)"), ent(k, j), groups, count);
+      dispatch(label, pipeOf(localCode(false), label + " (sort, within)"), ent(k, 128), groups, count);
+    }
   };
   const read = async (d) => {
     const b = bufs.get(d.name);
@@ -550,12 +753,14 @@ const initWebGPU = async (s) => {
       keep(d.name, d.layout, n, bytes);
     },
     run, read, times,
+    clear: (d) => { const b = bufs.get(d.name); if (!b) throw new Error("scene.clear: no buffer " + d.name); encoder().clearBuffer(b.buf); },
     mesh: (d) => {
       flush();
       const a = meshArrays(d), old = meshes.get(d.name);
-      if (old) for (const b of [old.pos, old.nor, old.col, old.idx]) b.destroy();
+      if (old) for (const b of [old.pos, old.nor, old.col, old.idx, ...[...old.attrs.values()].map((x) => x.buf)]) b.destroy();
       meshes.set(d.name, { pos: buffer(a.pos, GPUBufferUsage.VERTEX), nor: buffer(a.nor, GPUBufferUsage.VERTEX),
-                           col: buffer(a.col, GPUBufferUsage.VERTEX), idx: buffer(a.idx, GPUBufferUsage.INDEX), count: a.idx.length });
+                           col: buffer(a.col, GPUBufferUsage.VERTEX), idx: buffer(a.idx, GPUBufferUsage.INDEX), count: a.idx.length,
+                           topology: d.topology || "triangles", attrs: new Map(a.attrs.map((x) => [x.name, { k: x.k, buf: buffer(x.data, GPUBufferUsage.VERTEX) }])) });
     },
     draw: (fr) => {
       const tex = ctx.getCurrentTexture();
@@ -587,17 +792,21 @@ const glslOf = (it) => {
     "  " + (o.std ? { pos: "v_w", normal: "v_n", color: "v_c" }[o.name] : "x" + o.id) + " = r.m" + o.id + ";\n").join("")) : "";
   const vs = `#version 300 es
 layout(location = 0) in vec3 p; layout(location = 1) in vec3 n; layout(location = 2) in vec3 c;
+` + attrsOf(it).map((a, k) => "layout(location = " + (3 + k) + ") in " + (a.k === 1 ? "float" : "vec" + a.k) + " a" + a.id + ";\n").join("") + `
 uniform mat4 u_mvp, u_model, u_view, u_proj; uniform vec4 u_color, u_eye;
 out vec3 v_n; out vec4 v_c; out vec3 v_w;
 ` + glslVary("out", extras) + (vert ? own + vert.glsl : "") + `
 void main() {
   gl_Position = u_mvp * vec4(p, 1.0);
+  gl_PointSize = 1.0;
   v_n = (u_model * vec4(n, 0.0)).xyz; v_c = vec4(c, 1.0) * u_color; v_w = (u_model * vec4(p, 1.0)).xyz;
-` + (vert ? "  " + vert.rty + " r = mg_vertex(Vertex(p, n, v_c, gl_VertexID, u_model, u_view, u_proj, u_eye.xyz));\n" + outs : "") + `}`;
+` + (vert ? "  " + vert.rty + " r = mg_vertex(Vertex(p, n, v_c, gl_VertexID, u_model, u_view, u_proj, u_eye.xyz" + attrsOf(it).map((a) => ", a" + a.id).join("") + "));\n" + outs : "") + `}`;
+  const col = shade && (shade.whole === 0 ? "r.mcolor" : "r");
   const fs = `#version 300 es
 precision highp float;
 in vec3 v_n; in vec4 v_c; in vec3 v_w;
 ` + glslVary("in", extras) + `uniform vec4 u_light, u_lightColor, u_fog, u_fogRange, u_eye;
+uniform mat4 u_view, u_proj; uniform vec2 u_size;
 out vec4 o;
 vec3 mg_fog(vec3 c) {
   vec3 rgb = c;
@@ -609,9 +818,12 @@ vec3 mg_fog(vec3 c) {
 }
 ` + (shade ? own + shade.glsl + `
 void main() {
-  Surface s = Surface(v_w, normalize(v_n), v_c, u_eye.xyz, normalize(u_light.xyz), u_lightColor.rgb, u_lightColor.w` +
+  Surface s = Surface(v_w, normalize(v_n), v_c, u_eye.xyz, normalize(u_light.xyz), u_lightColor.rgb, u_lightColor.w,
+    gl_FrontFacing, vec3(gl_FragCoord.x, float(u_size.y) - gl_FragCoord.y, gl_FragCoord.z), u_view, u_proj` +
     shade.extras.map((id) => ", x" + id).join("") + `);
-  ` + (shade.n === 4 ? "vec4 c = mg_shade(s); o = vec4(mg_fog(c.rgb), c.a);" : "o = vec4(mg_fog(mg_shade(s)), v_c.a);") + `
+  ` + shade.rty + ` r = mg_shade(s);` + (shade.discard ? "\n  if (r.mdiscard) discard;" : "") + `
+  o = ` + (shade.n === 4 ? "vec4(mg_fog(" + col + ".rgb), " + col + ".a);" : "vec4(mg_fog(" + col + "), v_c.a);") +
+    (shade.depth ? "\n  gl_FragDepth = r.mdepth;" : "") + `
 }` : `
 void main() {
   vec3 rgb = v_c.rgb;
@@ -637,7 +849,7 @@ const initWebGL2 = (s) => {
     gl.attachShader(prog, sh(gl.VERTEX_SHADER, code.vs)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, code.fs)); gl.linkProgram(prog);
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
     const loc = {}, mine = {};
-    for (const n of ["mvp", "model", "color", "light", "lightColor", "fog", "fogRange", "eye", "view", "proj"]) loc[n] = gl.getUniformLocation(prog, "u_" + n);
+    for (const n of ["mvp", "model", "color", "light", "lightColor", "fog", "fogRange", "eye", "view", "proj", "size"]) loc[n] = gl.getUniformLocation(prog, "u_" + n);
     for (const u of own) mine[u.name] = gl.getUniformLocation(prog, "mgu_" + u.name);
     return { prog, loc, mine };
   };
@@ -686,11 +898,19 @@ const initWebGL2 = (s) => {
       const u = uniforms(fr, it, cam);
       gl.uniformMatrix4fv(loc.mvp, false, u.subarray(0, 16)); gl.uniformMatrix4fv(loc.model, false, u.subarray(16, 32));
       gl.uniformMatrix4fv(loc.view, false, u.subarray(56, 72)); gl.uniformMatrix4fv(loc.proj, false, u.subarray(72, 88));
+      gl.uniform2f(loc.size, s.el.width, s.el.height);
       gl.uniform4fv(loc.color, u.subarray(32, 36)); gl.uniform4fv(loc.light, u.subarray(36, 40));
       gl.uniform4fv(loc.lightColor, u.subarray(40, 44)); gl.uniform4fv(loc.fog, u.subarray(44, 48));
       gl.uniform4fv(loc.fogRange, u.subarray(48, 52)); gl.uniform4fv(loc.eye, u.subarray(52, 56));
       gl.bindVertexArray(m.vao);
-      gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_INT, 0);
+      attrsOf(it).forEach((a, k) => {
+        const b = m.attrs.get(a.name);
+        if (!b || b.k !== a.k) throw new Error("scene: mesh " + it.mesh + " has no attribute " + a.name + " of " + a.k + " numbers a vertex");
+        gl.bindBuffer(gl.ARRAY_BUFFER, b.buf); gl.enableVertexAttribArray(3 + k); gl.vertexAttribPointer(3 + k, a.k, gl.FLOAT, false, 0, 0);
+      });
+      if (it.cull && it.cull !== "none") { gl.enable(gl.CULL_FACE); gl.cullFace(it.cull === "back" ? gl.BACK : gl.FRONT); } else gl.disable(gl.CULL_FACE);
+      gl.drawElements({ triangles: gl.TRIANGLES, lines: gl.LINES, points: gl.POINTS, "line-strip": gl.LINE_STRIP, "triangle-strip": gl.TRIANGLE_STRIP }[m.topology],
+        m.count, gl.UNSIGNED_INT, 0);
     }
     gl.bindVertexArray(null);
   };
@@ -698,10 +918,11 @@ const initWebGL2 = (s) => {
     name: "webgl2",
     buffer: () => {},
     run: () => { throw new Error("no compute on WebGL2"); },
+    clear: () => { throw new Error("no compute on WebGL2"); },
     read: async () => ({ error: "no compute on WebGL2" }),
     mesh: (d) => {
       const a = meshArrays(d), old = meshes.get(d.name);
-      if (old) { gl.deleteVertexArray(old.vao); for (const b of old.bufs) gl.deleteBuffer(b); }
+      if (old) { gl.deleteVertexArray(old.vao); for (const b of old.bufs) gl.deleteBuffer(b); for (const x of old.attrs.values()) gl.deleteBuffer(x.buf); }
       const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
       const bufs = [a.pos, a.nor, a.col].map((data, i) => {
         const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
@@ -710,7 +931,11 @@ const initWebGL2 = (s) => {
       });
       const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, a.idx, gl.STATIC_DRAW);
       gl.bindVertexArray(null);
-      meshes.set(d.name, { vao, bufs: [...bufs, ib], count: a.idx.length });
+      const attrs = new Map(a.attrs.map((x) => {
+        const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, x.data, gl.STATIC_DRAW);
+        return [x.name, { k: x.k, buf: b }];
+      }));
+      meshes.set(d.name, { vao, bufs: [...bufs, ib], count: a.idx.length, topology: d.topology || "triangles", attrs });
     },
     draw: render,
     pixel: async (fr, px, py) => {
@@ -775,6 +1000,7 @@ milang.on("scene.draw", (d) => {
 });
 milang.on("scene.buffer", (d) => { const s = open(d); later(s, () => s.gfx.buffer(d)); });
 milang.on("scene.run", (d) => { const s = open(d); later(s, () => s.gfx.run(d)); });
+milang.on("scene.clear", (d) => { const s = open(d); later(s, () => s.gfx.clear(d)); });
 milang.on("scene.read", (d) => {
   const s = open(d);
   s.q = s.q.then(async () => {

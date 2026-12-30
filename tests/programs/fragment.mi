@@ -1,0 +1,29 @@
+-- scene: fragments' own: discard (by the pixel, frag, from the top left),
+-- front, depth written (a box far behind drawn in front), derivatives;
+-- with the backend the page's argument asks for
+scene = import "../../scene3d-web/scene3d-web.mi"
+sh = scene.shader
+
+-- (red where kept: none left of x 100 or above y 40; blue where a back
+-- face would be)
+cut s = (color = (r = 1.0; g = sh.fwidth s.pos.x * 0.0; b = if s.front 0.0 1.0); discard = s.frag.x < 100.0 || s.frag.y < 40.0)
+-- (blue, at the front)
+near s = (color = (r = 0.0; g = 0.0; b = 1.0 + sh.dpdx s.pos.y * 0.0); depth = 0.0)
+
+view = scene.frame (scene.camera [0.0, 0.0, 5.0] [0.0, 0.0, 0.0]) \
+  [scene.item "box" |> scene.scaled 2.0 |> scene.shaded cut \
+  , scene.item "box" |> scene.at 0.0 0.0 (0.0 - 2.0) |> scene.scaled 3.0 |> scene.colored 0.0 1.0 0.0 |> scene.unlit \
+  , scene.item "box" |> scene.at 1.5 0.0 (0.0 - 3.0) |> scene.shaded near] \
+  <- (clear = [0.0, 0.0, 0.0])
+
+step world n msg =
+  _ = if (scene.isReady msg) (world.page.set (id = "log"; html = "ready:" + msg.data.backend + ":" + msg.data.error)) (Ok 0)
+  _ = if (scene.isFrame msg) (scene.draw world "s" view) (Ok 0)
+  n + 1
+
+main world =
+  backend = default "auto" (world.argv |> (\a -> if (len a > 1) (Just (a.tail).head) Nothing))
+  _ = scene.open world (id = "s"; width = 200; height = 100; fit = "none"; backend = backend)
+  _ = scene.mesh world "s" "box" (scene.box 1.0 1.0 1.0)
+  _ = scene.frames world "s" "tick"
+  world.page.serve (state = 0; step = step)
