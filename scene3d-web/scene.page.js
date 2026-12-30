@@ -469,16 +469,16 @@ const initWebGPU = async (s) => {
     return k.ins.map((b, j) => "@group(0) @binding(" + j + ") var<storage, read> mgb_" + b.id + ": array<" + b.ty + ">;\n").join("") +
       "@group(0) @binding(" + k.ins.length + ") var<storage, read_write> mg_out: array<" + k.outTy + ">;\n" +
       (own.fields.length ? "struct MgU { " + own.fields.map((f) => "u_" + f.name + ": " + f.wgsl + ",").join(" ") + " }\n" +
-        "@group(0) @binding(" + last + ") var<uniform> mgu: MgU;\n" : "") + k.wgsl + `
+        "@group(0) @binding(" + last + ") var<uniform> mgu: MgU;\n" : "") + k.wgsl + "\n" + (k.main || `
 @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(num_workgroups) nw: vec3u) {
   let i = g.x + g.y * nw.x * 64u;
   if (i >= arrayLength(&mg_out)) { return; }` + k.ins.map((b) => `
   _ = arrayLength(&mgb_` + b.id + `);`).join("") + `
   mg_out[i] = mg_kernel(i32(i));
-}`;
+}`);
   };
   const kernelOf = (k) => {
-    const key = k.wgsl + "|" + k.ins.map((b) => b.ty).join(",") + "|" + k.outTy + "|" + k.uniforms.map((u) => u.name + ":" + u.ty).join(",");
+    const key = k.wgsl + "|" + (k.main || "") + "|" + k.ins.map((b) => b.ty).join(",") + "|" + k.outTy + "|" + k.uniforms.map((u) => u.name + ":" + u.ty).join(",");
     if (!kernels.has(key)) {
       const code = kernelWgsl(k);
       wgsls.set(k.label || "kernel", code);
@@ -507,8 +507,9 @@ const initWebGPU = async (s) => {
     const pass = encoder().beginComputePass({ timestampWrites: slot(k.label || "kernel") });
     pass.setPipeline(pipe);
     pass.setBindGroup(0, device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries }));
-    // (past maxComputeWorkgroupsPerDimension workgroups, rows of them)
-    const groups = Math.ceil(d.n / 64), maxG = device.limits.maxComputeWorkgroupsPerDimension;
+    // (past maxComputeWorkgroupsPerDimension workgroups, rows of them; a
+    // reducing kernel's, an element a workgroup)
+    const groups = Math.ceil(d.n / (k.per || 64)), maxG = device.limits.maxComputeWorkgroupsPerDimension;
     const gx = Math.min(groups, maxG), gy = Math.ceil(groups / gx);
     if (gy > maxG) throw new Error("scene.run: " + d.n + " elements are more than a dispatch can have");
     pass.dispatchWorkgroups(gx, gy);

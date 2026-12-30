@@ -1,0 +1,25 @@
+-- scene: a reducing kernel (WebGPU): element g sums w (100 g + k) for k
+-- below 37 g (none for g = 0; more than a workgroup's 64 threads past 1),
+-- with how many it summed: a record of them, folded by added
+scene = import "../../scene3d-web/scene3d-web.mi"
+shader = scene.shader
+
+ins = [shader.field "w" shader.f32]
+item g k b = (a = b.w (100 * g + k); n = 1.0)
+count g b = 37 * g
+added x y = (a = x.a + y.a; n = x.n + y.n)
+
+shown msg = join ";" (map (\r -> toString r.a + "," + toString r.n) msg.data.data)
+
+step world log msg =
+  _ = if (scene.isReady msg) (world.page.set (id = "ready"; html = "ready:" + msg.data.backend + ":" + msg.data.error)) (Ok 0)
+  log2 = if (scene.isData msg) (log + msg.data.name + "=" + shown msg + msg.data.error + "|") log
+  _ = world.page.set (id = "log"; html = log2)
+  log2
+
+main world =
+  _ = scene.open world (id = "s"; width = 100; height = 50; fit = "none"; backend = "webgpu")
+  _ = scene.buffer world "s" "w" shader.f32 (map float (range 0 1000))
+  _ = scene.run world "s" (scene.reduce ins count item added) (from = (w = "w"); out = "r"; n = 5)
+  _ = scene.read world "s" "r"
+  world.page.serve (state = ""; step = step)
