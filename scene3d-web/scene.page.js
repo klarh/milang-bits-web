@@ -137,6 +137,30 @@ const meshArrays = (d) => {
 // (an item's attributes, as its vertex stage takes them: (name; id; k))
 const attrsOf = (it) => (it.vert && it.attrs ? it.attrs : []);
 const FMT = ["", "float32", "float32x2", "float32x3", "float32x4"];
+// (the textures an item's stages read: (name; id), once each)
+const texsOf = (it) => {
+  const seen = new Map();
+  for (const t of [...(it.vert && it.vert.textures || []), ...(it.shade && it.shade.textures || [])]) seen.set(t.name, t);
+  return [...seen.values()];
+};
+// (a shading function's colours: location 0, and its color1..color3's)
+const outsOf = (it) => [0, ...(it.shade && it.shade.more || []).map((m) => m.k)];
+const TEXFMT = { rgba8: "rgba8unorm", rgba16f: "rgba16float" };
+// (a number as a 16-bit float's bits: rounded to the nearest)
+const half = (() => {
+  const f = new Float32Array(1), u = new Uint32Array(f.buffer);
+  return (x) => {
+    f[0] = x;
+    const b = u[0], sgn = (b >>> 16) & 0x8000, e = (b >>> 23) & 0xff, m = b & 0x7fffff;
+    if (e === 0xff) return sgn | 0x7c00 | (m ? 0x200 : 0);
+    const e2 = e - 127 + 15;
+    if (e2 >= 0x1f) return sgn | 0x7c00;
+    if (e2 <= 0) { if (e2 < -10) return sgn; const mm = (m | 0x800000) >>> (1 - e2); return sgn | ((mm + 0x1000) >>> 13); }
+    return sgn | ((e2 << 10) + ((m + 0x1000) >>> 13));
+  };
+})();
+// (a triangle over all of a target: post's mesh, made with each scene)
+const FULL = { name: "mg_full", positions: [-1, -1, 0, 3, -1, 0, -1, 3, 0], normals: [], colors: [], indices: [0, 1, 2] };
 const TOPO = { triangles: "triangle-list", lines: "line-list", points: "point-list", "line-strip": "line-strip", "triangle-strip": "triangle-strip" };
 
 // ── an item's own stages: their uniforms' layout (WGSL's, for a uniform
@@ -144,7 +168,7 @@ const TOPO = { triangles: "triangle-list", lines: "line-list", points: "point-li
 const UTYPES = { float: ["f32", 4, 4, 1], int: ["i32", 4, 4, 1], vec2: ["vec2f", 8, 8, 2], vec3: ["vec3f", 16, 12, 3], vec4: ["vec4f", 16, 16, 4],
                  mat2: ["mat2x2f", 8, 16, 4], mat3: ["mat3x3f", 16, 48, 12], mat4: ["mat4x4f", 16, 64, 16] };
 const ownOf = (it) => [...(it.vert ? it.vert.uniforms : []), ...(it.shade ? it.shade.uniforms : [])];
-const stagesKey = (it) => attrsOf(it).map((a) => a.id + a.k).join(",") + "|" + (it.inst ? it.inst.ty + ":" + it.inst.pos + "|" : "") + (it.vert ? it.vert.wgsl : "") + "|" + (it.shade ? it.shade.wgsl + "|" + it.shade.n : "") + "|" +
+const stagesKey = (it) => texsOf(it).map((t) => t.id).join(",") + "|" + attrsOf(it).map((a) => a.id + a.k).join(",") + "|" + (it.inst ? it.inst.ty + ":" + it.inst.pos + "|" : "") + (it.vert ? it.vert.wgsl : "") + "|" + (it.shade ? it.shade.wgsl + "|" + it.shade.n : "") + "|" +
   ownOf(it).map((u) => u.name + ":" + u.ty).join(",");
 const extrasOf = (vert) => (vert ? vert.outs.filter((o) => !o.std) : []);
 const layoutOf = (own) => {
@@ -238,7 +262,9 @@ const wgslOf = (it) => {
   const inst = it.inst;
   const insts = inst ? (vert ? "" : inst.decls + "\n") + "@group(2) @binding(0) var<storage, read> mgi: array<" + inst.ty + ">;\n" : "";
   const placed = inst && !vert && inst.pos ? "  let e = mgi[ii];\n  o.w = o.w + " + inst.pos + ";\n  o.pos = u.proj * (u.view * vec4f(o.w, 1.0));\n" : "";
-  const vs = WGSL_U + vo + insts + (vert ? own + vert.wgsl : "") + `
+  const texs = texsOf(it), tex = texs.length ? "@group(3) @binding(0) var mgsamp: sampler;\n" +
+    texs.map((t, k) => "@group(3) @binding(" + (k + 1) + ") var " + t.id + ": texture_2d<f32>;\n").join("") : "";
+  const vs = WGSL_U + vo + tex + insts + (vert ? own + vert.wgsl : "") + `
 @vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) c: vec3f, @builtin(vertex_index) vi: u32,
               @builtin(instance_index) ii: u32` + attrsOf(it).map((a, k) => ", @location(" + (3 + k) + ") a" + a.id + ": " + (a.k === 1 ? "f32" : "vec" + a.k + "f")).join("") + `) -> VO {
   var o: VO;
@@ -262,13 +288,16 @@ fn mg_fog(c: vec3f, w: vec3f) -> vec3f {
   // (a shading function's colour: of its result, or the record's color;
   // and its depth, and whether it is discarded)
   const col = shade && (shade.whole === 0 ? "r.mcolor" : "r");
-  const fs = WGSL_U + vo + fog + (shade ? own + shade.wgsl + (shade.depth ? "\nstruct FO { @location(0) c: vec4f, @builtin(frag_depth) d: f32 }" : "") + `
-@fragment fn fs(i: VO, @builtin(front_facing) ff: bool) -> ` + (shade.depth ? "FO" : "@location(0) vec4f") + ` {
+  const more = shade && shade.more || [], fo = shade && (shade.depth || more.length);
+  const moreOf = (m) => m.n === 4 ? "r.m" + m.id : "vec4f(r.m" + m.id + ", 1.0)";
+  const fs = WGSL_U + vo + tex + fog + (shade ? own + shade.wgsl + (fo ? "\nstruct FO { @location(0) c: vec4f, " +
+    more.map((m) => "@location(" + m.k + ") c" + m.k + ": vec4f, ").join("") + (shade.depth ? "@builtin(frag_depth) d: f32 " : "") + "}" : "") + `
+@fragment fn fs(i: VO, @builtin(front_facing) ff: bool) -> ` + (fo ? "FO" : "@location(0) vec4f") + ` {
   let s = Surface(i.w, normalize(i.n), i.c, u.eye.xyz, normalize(u.light.xyz), u.lightColor.rgb, u.lightColor.w, ff, i.pos.xyz, u.view, u.proj` +
     shade.extras.map((id) => ", i.x" + id).join("") + `);
   let r = mg_shade(s);` + (shade.discard ? "\n  if (r.mdiscard) { discard; }" : "") + `
   let c = ` + (shade.n === 4 ? "vec4f(mg_fog(" + col + ".rgb, i.w), " + col + ".a);" : "vec4f(mg_fog(" + col + ", i.w), i.c.a);") + `
-  return ` + (shade.depth ? "FO(c, r.mdepth);" : "c;") + `
+  return ` + (fo ? "FO(" + ["c", ...more.map(moreOf), ...(shade.depth ? ["r.mdepth"] : [])].join(", ") + ");" : "c;") + `
 }` : `
 @fragment fn fs(i: VO) -> @location(0) vec4f {
   var rgb = i.c.rgb;
@@ -336,25 +365,56 @@ const initWebGPU = async (s) => {
     return instBinds.get(buf);
   };
   const pipelines = new Map();
-  const pipeline = (fmt, it, blend, topo) => {
-    const key = fmt + "|" + blend + "|" + topo + "|" + (it.cull || "none") + "|" + stagesKey(it);
+  // (textures read: a sampler, and a layout for each count of them)
+  const sampler = device.createSampler({ magFilter: "linear", minFilter: "linear", addressModeU: "clamp-to-edge", addressModeV: "clamp-to-edge" });
+  const texLayouts = new Map();
+  const texLayout = (n) => {
+    if (!texLayouts.has(n)) texLayouts.set(n, device.createBindGroupLayout({ entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
+      ...Array.from({ length: n }, (_, k) => ({ binding: k + 1, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } }))] }));
+    return texLayouts.get(n);
+  };
+  // (textures by name: each its format, and its size, or the canvas's)
+  const texs = new Map();
+  const texOf = (name) => {
+    const t = texs.get(name);
+    if (!t) throw new Error("scene: no texture " + name);
+    const w = t.width || s.el.width, h = t.height || s.el.height;
+    if (!t.tex || t.tex.width !== w || t.tex.height !== h) {
+      if (t.tex) t.tex.destroy();
+      t.tex = device.createTexture({ size: [w, h], format: TEXFMT[t.format], usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT |
+                                     GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC });
+    }
+    return t.tex;
+  };
+  const texBind = (it) => device.createBindGroup({ layout: texLayout(texsOf(it).length), entries: [{ binding: 0, resource: sampler },
+    ...texsOf(it).map((t, k) => ({ binding: k + 1, resource: texOf(t.name).createView() }))] });
+  const pipeline = (fmts, samples, it, blend, topo) => {
+    const key = fmts.join(",") + "|" + samples + "|" + blend + "|" + topo + "|" + (it.cull || "none") + "|" + stagesKey(it);
     if (!pipelines.has(key)) {
       const over = blend === "add" || blend === "subtract", op = blend === "subtract" ? "reverse-subtract" : "add";
       const vb = (loc) => ({ arrayStride: 12, attributes: [{ shaderLocation: loc, offset: 0, format: "float32x3" }] });
       const code = wgslOf(it);
-      const own = ownOf(it).length;
-      pipelines.set(key, device.createRenderPipeline({
-        layout: device.createPipelineLayout({ bindGroupLayouts: it.inst ? [layout, own ? layout1 : layoutNone, layout2] : own ? [layout, layout1] : [layout] }),
-        vertex: { module: moduleOf(code.vs), entryPoint: "vs", buffers: [vb(0), vb(1), vb(2), ...attrsOf(it).map((a, k) =>
-          ({ arrayStride: 4 * a.k, attributes: [{ shaderLocation: 3 + k, offset: 0, format: FMT[a.k] }] }))] },
-        fragment: { module: moduleOf(code.fs), entryPoint: "fs", targets: [{ format: fmt, blend: over ? {
+      const own = ownOf(it).length, nt = texsOf(it).length, outs = outsOf(it);
+      const groups = [layout];
+      if (own || it.inst || nt) groups.push(own ? layout1 : layoutNone);
+      if (it.inst || nt) groups.push(it.inst ? layout2 : layoutNone);
+      if (nt) groups.push(texLayout(nt));
+      const blendOf = over ? {
           color: { srcFactor: "src-alpha", dstFactor: "one", operation: op }, alpha: { srcFactor: "one", dstFactor: "one", operation: "add" } } : {
           color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha", operation: "add" },
-          alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" } } }] },
+          alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" } };
+      pipelines.set(key, device.createRenderPipeline({
+        layout: device.createPipelineLayout({ bindGroupLayouts: groups }),
+        vertex: { module: moduleOf(code.vs), entryPoint: "vs", buffers: [vb(0), vb(1), vb(2), ...attrsOf(it).map((a, k) =>
+          ({ arrayStride: 4 * a.k, attributes: [{ shaderLocation: 3 + k, offset: 0, format: FMT[a.k] }] }))] },
+        // (a target the shading gives no colour for: left as it is)
+        fragment: { module: moduleOf(code.fs), entryPoint: "fs", targets: fmts.map((format, k) =>
+          ({ format, blend: blendOf, writeMask: outs.includes(k) ? GPUColorWrite.ALL : 0 })) },
         primitive: { topology: TOPO[topo], cullMode: it.cull || "none", frontFace: "ccw",
                      ...(topo.endsWith("strip") ? { stripIndexFormat: "uint32" } : {}) },
         depthStencil: { format: "depth24plus", depthWriteEnabled: !over, depthCompare: over ? "always" : "less" },
-        multisample: { count: SAMPLES },
+        multisample: { count: samples },
       }));
     }
     return pipelines.get(key);
@@ -430,11 +490,34 @@ const initWebGPU = async (s) => {
     device.queue.writeBuffer(b, 0, data);
     return b;
   };
-  const render = (fr, view, fmt, w, h) => {
-    if (!depth || depth.width !== w || depth.height !== h) {
-      if (depth) depth.destroy();
-      depth = device.createTexture({ size: [w, h], format: "depth24plus", sampleCount: SAMPLES, usage: GPUTextureUsage.RENDER_ATTACHMENT });
-    }
+  // (where a frame is drawn: the canvas (or a texture standing in for it),
+  // multisampled and resolved; or its textures (into), once a pixel. tg:
+  // (views; fmts; w; h; samples; aspect))
+  const depths = new Map();
+  const depthOf = (w, h, n) => {
+    const k = n, old = depths.get(k);
+    if (old && old.width === w && old.height === h) return old;
+    if (old) old.destroy();
+    const t = device.createTexture({ size: [w, h], format: "depth24plus", sampleCount: n, usage: GPUTextureUsage.RENDER_ATTACHMENT });
+    depths.set(k, t);
+    return t;
+  };
+  const screenTarget = (view, fmt, w, h) => ({ views: [view], fmts: [fmt], w, h, samples: SAMPLES, aspect: s.w / s.h });
+  const texTarget = (names) => {
+    const ts = names.map(texOf), w = ts[0].width, h = ts[0].height;
+    if (ts.some((t) => t.width !== w || t.height !== h)) throw new Error("scene: textures drawn into at once are one size: " + names.join(", "));
+    const t0 = texs.get(names[0]);
+    return { views: ts.map((t) => t.createView()), fmts: names.map((n) => TEXFMT[texs.get(n).format]), w, h, samples: 1,
+             aspect: t0.width && t0.height ? w / h : s.w / s.h };
+  };
+  // (a frame and the frames before it (passes), each submitted in turn: the
+  // uniforms are written for each)
+  const drawAll = (fr, screen) => {
+    for (const p of fr.passes || []) { render(p, p.target ? texTarget(p.target) : screen); flush(); }
+    return render(fr, fr.target ? texTarget(fr.target) : screen);
+  };
+  const render = (fr, tg) => {
+    const { w, h } = tg, depth = depthOf(w, h, tg.samples);
     const items = fr.items.filter((it) => meshes.has(it.mesh) && (!it.inst || bufs.has(it.inst.name)));
     // (each item's: 512 bytes of the usual, 256 of its own)
     const need = Math.max(1, items.length) * 512;
@@ -447,23 +530,27 @@ const initWebGPU = async (s) => {
       ubuf1 = device.createBuffer({ size: ubufSize / 2, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       bind1 = device.createBindGroup({ layout: layout1, entries: [{ binding: 0, resource: { buffer: ubuf1, size: 256 } }] });
     }
-    const cam = camOf(fr, s.w / s.h, true), all = new Float32Array(items.length * UFLOATS), own = new Float32Array(items.length * 64);
+    const cam = camOf(fr, tg.aspect, true), all = new Float32Array(items.length * UFLOATS), own = new Float32Array(items.length * 64);
     items.forEach((it, i) => { all.set(uniforms(fr, it, cam), i * UFLOATS); if (ownOf(it).length) packInto(own, i * 64, ownOf(it)); });
     if (items.length) { device.queue.writeBuffer(ubuf, 0, all); device.queue.writeBuffer(ubuf1, 0, own); }
     const enc = encoder();
     const c = fr.clear;
     const pass = enc.beginRenderPass({ timestampWrites: slot("draw"),
-      colorAttachments: [{ view: msaaOf(fmt, w, h).createView(), resolveTarget: view, clearValue: { r: c[0], g: c[1], b: c[2], a: 1 },
-                           loadOp: "clear", storeOp: "discard" }],
+      colorAttachments: tg.samples > 1 ? [{ view: msaaOf(tg.fmts[0], w, h).createView(), resolveTarget: tg.views[0],
+                                             clearValue: { r: c[0], g: c[1], b: c[2], a: c[3] ?? 1 }, loadOp: "clear", storeOp: "discard" }]
+        : tg.views.map((view) => ({ view, clearValue: { r: c[0], g: c[1], b: c[2], a: c[3] ?? 1 }, loadOp: "clear", storeOp: "store" })),
       depthStencilAttachment: { view: depth.createView(), depthClearValue: 1, depthLoadOp: "clear", depthStoreOp: "store" },
     });
     items.forEach((it, i) => {
       const m = meshes.get(it.mesh);
-      pass.setPipeline(pipeline(fmt, it, fr.blend || "alpha", m.topology));
+      const nt = texsOf(it).length;
+      pass.setPipeline(pipeline(tg.fmts, tg.samples, it, fr.blend || "alpha", m.topology));
       pass.setBindGroup(0, bind, [i * 512]);
       if (ownOf(it).length) pass.setBindGroup(1, bind1, [i * 256]);
-      else if (it.inst) pass.setBindGroup(1, bindNone);
+      else if (it.inst || nt) pass.setBindGroup(1, bindNone);
       if (it.inst) pass.setBindGroup(2, instBind(bufs.get(it.inst.name).buf));
+      else if (nt) pass.setBindGroup(2, bindNone);
+      if (nt) pass.setBindGroup(3, texBind(it));
       pass.setVertexBuffer(0, m.pos); pass.setVertexBuffer(1, m.nor); pass.setVertexBuffer(2, m.col);
       attrsOf(it).forEach((a, k) => {
         const b = m.attrs.get(a.name);
@@ -764,13 +851,24 @@ var<workgroup> sh: array<vec2u, 256>;
     },
     draw: (fr) => {
       const tex = ctx.getCurrentTexture();
-      render(fr, tex.createView(), format, tex.width, tex.height);
+      drawAll(fr, screenTarget(tex.createView(), format, tex.width, tex.height));
       flush();
+    },
+    texture: (d) => {
+      flush();
+      const old = texs.get(d.name);
+      if (old && old.tex) old.tex.destroy();
+      texs.set(d.name, { width: d.width, height: d.height, format: d.format, tex: null });
+      if (d.data && d.data.length) {
+        const t = texOf(d.name), n = d.width * d.height * 4;
+        const bytes = d.format === "rgba16f" ? new Uint16Array(n).map((_, i) => half(d.data[i] || 0)) : new Uint8Array(n).map((_, i) => Math.round(Math.min(1, Math.max(0, d.data[i] || 0)) * 255));
+        device.queue.writeTexture({ texture: t }, bytes, { bytesPerRow: d.width * (d.format === "rgba16f" ? 8 : 4) }, [d.width, d.height]);
+      }
     },
     pixel: async (fr, px, py) => {
       const w = s.el.width, h = s.el.height;
       const tex = device.createTexture({ size: [w, h], format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
-      const enc = render(fr, tex.createView(), "rgba8unorm", w, h);
+      const enc = drawAll(fr, screenTarget(tex.createView(), "rgba8unorm", w, h));
       const out = device.createBuffer({ size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
       enc.copyTextureToBuffer({ texture: tex, origin: [px, py] }, { buffer: out, bytesPerRow: 256 }, [1, 1]);
       flush();
@@ -790,8 +888,12 @@ const glslOf = (it) => {
   const vert = it.vert, shade = it.shade, own = glslOwn(ownOf(it)), extras = extrasOf(vert);
   const outs = vert ? (vert.whole ? "  gl_Position = r;\n" : "  gl_Position = r.mclip;\n" + vert.outs.map((o) =>
     "  " + (o.std ? { pos: "v_w", normal: "v_n", color: "v_c" }[o.name] : "x" + o.id) + " = r.m" + o.id + ";\n").join("")) : "";
+  const tex = texsOf(it).map((t) => "uniform highp sampler2D " + t.id + ";\n").join("");
+  const more = shade && shade.more || [];
   const vs = `#version 300 es
 layout(location = 0) in vec3 p; layout(location = 1) in vec3 n; layout(location = 2) in vec3 c;
+uniform float u_flip;
+` + tex + `
 ` + attrsOf(it).map((a, k) => "layout(location = " + (3 + k) + ") in " + (a.k === 1 ? "float" : "vec" + a.k) + " a" + a.id + ";\n").join("") + `
 uniform mat4 u_mvp, u_model, u_view, u_proj; uniform vec4 u_color, u_eye;
 out vec3 v_n; out vec4 v_c; out vec3 v_w;
@@ -800,14 +902,16 @@ void main() {
   gl_Position = u_mvp * vec4(p, 1.0);
   gl_PointSize = 1.0;
   v_n = (u_model * vec4(n, 0.0)).xyz; v_c = vec4(c, 1.0) * u_color; v_w = (u_model * vec4(p, 1.0)).xyz;
-` + (vert ? "  " + vert.rty + " r = mg_vertex(Vertex(p, n, v_c, gl_VertexID, u_model, u_view, u_proj, u_eye.xyz" + attrsOf(it).map((a) => ", a" + a.id).join("") + "));\n" + outs : "") + `}`;
+` + (vert ? "  " + vert.rty + " r = mg_vertex(Vertex(p, n, v_c, gl_VertexID, u_model, u_view, u_proj, u_eye.xyz" + attrsOf(it).map((a) => ", a" + a.id).join("") + "));\n" + outs : "") + `  gl_Position.y *= u_flip;
+}`;
   const col = shade && (shade.whole === 0 ? "r.mcolor" : "r");
   const fs = `#version 300 es
 precision highp float;
 in vec3 v_n; in vec4 v_c; in vec3 v_w;
 ` + glslVary("in", extras) + `uniform vec4 u_light, u_lightColor, u_fog, u_fogRange, u_eye;
-uniform mat4 u_view, u_proj; uniform vec2 u_size;
-out vec4 o;
+uniform mat4 u_view, u_proj; uniform vec2 u_size; uniform float u_flip;
+` + tex + `layout(location = 0) out vec4 o;
+` + more.map((m) => "layout(location = " + m.k + ") out vec4 o" + m.k + ";\n").join("") + `
 vec3 mg_fog(vec3 c) {
   vec3 rgb = c;
   if (u_fog.w > 0.5) {
@@ -819,10 +923,11 @@ vec3 mg_fog(vec3 c) {
 ` + (shade ? own + shade.glsl + `
 void main() {
   Surface s = Surface(v_w, normalize(v_n), v_c, u_eye.xyz, normalize(u_light.xyz), u_lightColor.rgb, u_lightColor.w,
-    gl_FrontFacing, vec3(gl_FragCoord.x, float(u_size.y) - gl_FragCoord.y, gl_FragCoord.z), u_view, u_proj` +
+    gl_FrontFacing, vec3(gl_FragCoord.x, u_flip > 0.0 ? u_size.y - gl_FragCoord.y : gl_FragCoord.y, gl_FragCoord.z), u_view, u_proj` +
     shade.extras.map((id) => ", x" + id).join("") + `);
   ` + shade.rty + ` r = mg_shade(s);` + (shade.discard ? "\n  if (r.mdiscard) discard;" : "") + `
   o = ` + (shade.n === 4 ? "vec4(mg_fog(" + col + ".rgb), " + col + ".a);" : "vec4(mg_fog(" + col + "), v_c.a);") +
+    more.map((m) => "\n  o" + m.k + " = " + (m.n === 4 ? "r.m" + m.id : "vec4(r.m" + m.id + ", 1.0)") + ";").join("") +
     (shade.depth ? "\n  gl_FragDepth = r.mdepth;" : "") + `
 }` : `
 void main() {
@@ -849,10 +954,11 @@ const initWebGL2 = (s) => {
     gl.attachShader(prog, sh(gl.VERTEX_SHADER, code.vs)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, code.fs)); gl.linkProgram(prog);
     if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
     const loc = {}, mine = {};
-    for (const n of ["mvp", "model", "color", "light", "lightColor", "fog", "fogRange", "eye", "view", "proj", "size"]) loc[n] = gl.getUniformLocation(prog, "u_" + n);
+    for (const n of ["mvp", "model", "color", "light", "lightColor", "fog", "fogRange", "eye", "view", "proj", "size", "flip"]) loc[n] = gl.getUniformLocation(prog, "u_" + n);
     for (const u of own) mine[u.name] = gl.getUniformLocation(prog, "mgu_" + u.name);
-    return { prog, loc, mine };
+    return { prog, loc, mine, tex: texs0.map((t) => gl.getUniformLocation(prog, t.id)) };
   };
+  let texs0 = [];
   const plain = programOf(glslOf({}), []);
   const programs = new Map();
   const programFor = (it) => {
@@ -861,17 +967,67 @@ const initWebGL2 = (s) => {
     if (!programs.has(key)) {
       let p = null;
       const code = glslOf(it);
-      try { p = programOf(code, ownOf(it)); }
+      try { texs0 = texsOf(it); p = programOf(code, ownOf(it)); }
       catch (e) { console.error("scene (webgl2): a shader: " + (e.message || e) + "\n" + code.vs + "\n" + code.fs); }
       programs.set(key, p);
     }
     return programs.get(key) || plain;
   };
   const meshes = new Map();
-  const render = (fr) => {
+  // (textures by name: rendered to in framebuffers, upside down (so a
+  // texture's first row is its top, as WebGPU's), with a depth buffer each)
+  gl.getExtension("EXT_color_buffer_float");
+  const TEXGL = { rgba8: [gl.RGBA8, gl.UNSIGNED_BYTE], rgba16f: [gl.RGBA16F, gl.HALF_FLOAT] };
+  const texs = new Map();
+  const texOf = (name, data) => {
+    const t = texs.get(name);
+    if (!t) throw new Error("scene: no texture " + name);
+    const w = t.width || s.el.width, h = t.height || s.el.height;
+    if (!t.tex || t.w !== w || t.h !== h || data) {
+      if (!t.tex) {
+        t.tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t.tex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      } else gl.bindTexture(gl.TEXTURE_2D, t.tex);
+      const [inf, ty] = TEXGL[t.format];
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texImage2D(gl.TEXTURE_2D, 0, inf, w, h, 0, gl.RGBA, ty, data || null);
+      t.w = w; t.h = h; t.gen = (t.gen || 0) + 1;
+    }
+    return t;
+  };
+  const fbs = new Map();
+  const texTarget = (names) => {
+    const ts = names.map((n) => texOf(n)), w = ts[0].w, h = ts[0].h;
+    if (ts.some((t) => t.w !== w || t.h !== h)) throw new Error("scene: textures drawn into at once are one size: " + names.join(", "));
+    const key = names.join(","), gen = ts.map((t) => t.gen).join(",");
+    let f = fbs.get(key);
+    if (!f || f.gen !== gen) {
+      if (f) { gl.deleteFramebuffer(f.fb); gl.deleteRenderbuffer(f.depth); }
+      const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      ts.forEach((t, k) => gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + k, gl.TEXTURE_2D, t.tex, 0));
+      const depth = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+      const st = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+      if (st !== gl.FRAMEBUFFER_COMPLETE) throw new Error("scene (webgl2): textures " + key + " cannot be drawn into (" + st + ")");
+      f = { fb, depth, gen }; fbs.set(key, f);
+    }
+    const t0 = texs.get(names[0]);
+    return { fb: f.fb, n: names.length, w, h, flip: -1, aspect: t0.width && t0.height ? w / h : s.w / s.h };
+  };
+  const screen = () => ({ fb: null, n: 1, w: s.el.width, h: s.el.height, flip: 1, aspect: s.w / s.h });
+  const drawAll = (fr) => {
+    for (const p of fr.passes || []) render(p, p.target ? texTarget(p.target) : screen());
+    render(fr, fr.target ? texTarget(fr.target) : screen());
+  };
+  const render = (fr, tg) => {
     const c = fr.clear;
-    gl.viewport(0, 0, s.el.width, s.el.height);
-    gl.clearColor(c[0], c[1], c[2], 1); gl.clearDepth(1);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, tg.fb);
+    if (tg.fb) gl.drawBuffers(Array.from({ length: tg.n }, (_, k) => gl.COLOR_ATTACHMENT0 + k));
+    gl.viewport(0, 0, tg.w, tg.h);
+    gl.frontFace(tg.flip < 0 ? gl.CW : gl.CCW);
+    gl.clearColor(c[0], c[1], c[2], c[3] ?? 1); gl.clearDepth(1);
     const over = fr.blend === "add" || fr.blend === "subtract";
     gl.enable(gl.DEPTH_TEST); gl.depthFunc(over ? gl.ALWAYS : gl.LESS); gl.depthMask(!over);
     gl.enable(gl.BLEND);
@@ -880,7 +1036,7 @@ const initWebGL2 = (s) => {
     gl.depthMask(true);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.depthMask(!over);
-    const cam = camOf(fr, s.w / s.h, false);
+    const cam = camOf(fr, tg.aspect, false);
     for (const it of fr.items) {
       const m = meshes.get(it.mesh);
       if (!m) continue;
@@ -898,7 +1054,11 @@ const initWebGL2 = (s) => {
       const u = uniforms(fr, it, cam);
       gl.uniformMatrix4fv(loc.mvp, false, u.subarray(0, 16)); gl.uniformMatrix4fv(loc.model, false, u.subarray(16, 32));
       gl.uniformMatrix4fv(loc.view, false, u.subarray(56, 72)); gl.uniformMatrix4fv(loc.proj, false, u.subarray(72, 88));
-      gl.uniform2f(loc.size, s.el.width, s.el.height);
+      gl.uniform2f(loc.size, tg.w, tg.h); gl.uniform1f(loc.flip, tg.flip);
+      // (its textures, a unit each; a frame's textures it gives no colour
+      // for left as they are)
+      texsOf(it).forEach((t, k) => { gl.activeTexture(gl.TEXTURE0 + k); gl.bindTexture(gl.TEXTURE_2D, texOf(t.name).tex); gl.uniform1i(P.tex[k], k); });
+      if (tg.fb) { const outs = outsOf(it); gl.drawBuffers(Array.from({ length: tg.n }, (_, k) => outs.includes(k) ? gl.COLOR_ATTACHMENT0 + k : gl.NONE)); }
       gl.uniform4fv(loc.color, u.subarray(32, 36)); gl.uniform4fv(loc.light, u.subarray(36, 40));
       gl.uniform4fv(loc.lightColor, u.subarray(40, 44)); gl.uniform4fv(loc.fog, u.subarray(44, 48));
       gl.uniform4fv(loc.fogRange, u.subarray(48, 52)); gl.uniform4fv(loc.eye, u.subarray(52, 56));
@@ -913,9 +1073,20 @@ const initWebGL2 = (s) => {
         m.count, gl.UNSIGNED_INT, 0);
     }
     gl.bindVertexArray(null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   };
   return {
     name: "webgl2",
+    texture: (d) => {
+      const old = texs.get(d.name);
+      if (old && old.tex) gl.deleteTexture(old.tex);
+      texs.set(d.name, { width: d.width, height: d.height, format: d.format, tex: null });
+      if (d.data && d.data.length) {
+        const n = d.width * d.height * 4;
+        texOf(d.name, d.format === "rgba16f" ? new Uint16Array(n).map((_, i) => half(d.data[i] || 0))
+          : new Uint8Array(n).map((_, i) => Math.round(Math.min(1, Math.max(0, d.data[i] || 0)) * 255)));
+      }
+    },
     buffer: () => {},
     run: () => { throw new Error("no compute on WebGL2"); },
     clear: () => { throw new Error("no compute on WebGL2"); },
@@ -937,9 +1108,9 @@ const initWebGL2 = (s) => {
       }));
       meshes.set(d.name, { vao, bufs: [...bufs, ib], count: a.idx.length, topology: d.topology || "triangles", attrs });
     },
-    draw: render,
+    draw: drawAll,
     pixel: async (fr, px, py) => {
-      render(fr);
+      drawAll(fr);
       const v = new Uint8Array(4);
       gl.readPixels(px, s.el.height - 1 - py, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, v);
       return [...v].join(",");
@@ -984,6 +1155,7 @@ const open = (d) => {
       for (const [t, f] of s.listeners) el.addEventListener(t, f);
     }
     if (!s.gfx && want !== "webgpu") { try { s.gfx = initWebGL2(s); } catch (e) { errs.push(String(e.message || e)); } }
+    if (s.gfx) s.gfx.mesh(FULL);
     milang.post("scene.ready", { id: d.id, backend: s.gfx ? s.gfx.name : "none", error: errs.join("; ") });
   })();
   return s;
@@ -1001,6 +1173,7 @@ milang.on("scene.draw", (d) => {
 milang.on("scene.buffer", (d) => { const s = open(d); later(s, () => s.gfx.buffer(d)); });
 milang.on("scene.run", (d) => { const s = open(d); later(s, () => s.gfx.run(d)); });
 milang.on("scene.clear", (d) => { const s = open(d); later(s, () => s.gfx.clear(d)); });
+milang.on("scene.texture", (d) => { const s = open(d); later(s, () => s.gfx.texture(d)); });
 milang.on("scene.read", (d) => {
   const s = open(d);
   s.q = s.q.then(async () => {

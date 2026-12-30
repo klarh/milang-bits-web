@@ -1,0 +1,40 @@
+-- scene: textures: a frame drawn into one (into), another into two at
+-- once (intoAll: a colour and color1, one of 16-bit floats, keeping 2.0),
+-- an image of 2 x 2 pixels; and on screen, a pass over it all (post)
+-- reading each (sample, load, texSize); with the backend the page's
+-- argument asks for
+scene = import "../../scene3d-web/scene3d-web.mi"
+sh = scene.shader
+{(+); (-); (*); (/)} = scene.ops
+
+cam = scene.camera [0.0, 0.0, 5.0] [0.0, 0.0, 0.0]
+-- (normals, and where each point is)
+gbuf s = (color = s.normal; color1 = (r = s.pos.x; g = s.pos.y; b = s.pos.z; a = 1.0))
+-- (left: "lit" as drawn; right: of the two; at the bottom, the image)
+comp s =
+  uv = (x = s.frag.x; y = s.frag.y) / sh.texSize "lit"
+  n = sh.sample "gn" uv
+  p = sh.sample "gp" uv
+  v = (s.uv.y - 0.8) / 0.2
+  c = sh.load "check" (sh.toIvec (x = s.uv.x * 2.0; y = v * 2.0))
+  if (s.uv.y > 0.8) (r = c.x; g = c.y; b = c.z) \
+    (if (s.uv.x < 0.5) (r = (sh.sample "lit" uv).x; g = (sh.sample "lit" s.uv).y; b = 0.0) (r = if (p.x > 1.5) 0.4 0.0; g = 0.0; b = n.z))
+view = scene.frame cam [scene.post comp] |> scene.passes \
+  [ scene.frame cam [scene.item "box" |> scene.at (0.0 - 2.0) 0.0 0.0 |> scene.colored 1.0 0.0 0.0 |> scene.unlit] |> scene.into "lit" \
+  , scene.frame cam [scene.item "box" |> scene.at 2.0 0.0 0.0 |> scene.shaded gbuf] |> scene.intoAll ["gn", "gp"]]
+
+step world n msg =
+  _ = if (scene.isReady msg) (world.page.set (id = "log"; html = "ready:" + msg.data.backend + ":" + msg.data.error)) (Ok 0)
+  _ = if (scene.isFrame msg) (scene.draw world "s" view) (Ok 0)
+  n + 1
+
+main world =
+  backend = default "auto" (world.argv |> (\a -> if (len a > 1) (Just (a.tail).head) Nothing))
+  _ = scene.open world (id = "s"; width = 200; height = 100; fit = "none"; backend = backend)
+  _ = scene.mesh world "s" "box" (scene.box 1.0 1.0 1.0)
+  _ = scene.texture world "s" "lit" (width = 0; height = 0; format = "rgba8")
+  _ = scene.texture world "s" "gn" (width = 0; height = 0; format = "rgba16f")
+  _ = scene.texture world "s" "gp" (width = 0; height = 0; format = "rgba16f")
+  _ = scene.image world "s" "check" 2 2 [[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0], [1.0, 1.0, 1.0, 1.0]]
+  _ = scene.frames world "s" "tick"
+  world.page.serve (state = 0; step = step)
