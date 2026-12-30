@@ -73,7 +73,7 @@ main world =
   _ = scene.buffer world "s" "top" sh.u32 [0]
   _ = scene.run world "s" (scene.accumulate "max" [] biggest) (from = (); out = "top"; n = 500)
   _ = scene.read world "s" "top"
-  _ = scene.run world "s" (scene.bin [] binned 4) (from = (); out = "slots"; counts = "counts"; n = 10; cells = 3)
+  _ = scene.run world "s" (scene.bin 4 [] binned) (from = (); out = "slots"; counts = "counts"; n = 10; cells = 3)
   _ = scene.read world "s" "counts"
   _ = scene.read world "s" "slots"
   _ = scene.run world "s" (scene.scan [] plus) (from = (); out = "small"; n = 5)

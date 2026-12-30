@@ -19,7 +19,7 @@ fns i b =
   p = sh.unpack4x8unorm (sh.pack4x8unorm (x = x; y = 0.5; z = 1.0 - x; w = 0.25))
   h = sh.unpack2x16float (sh.pack2x16float (x = x * 3.0; y = 0.0 - x))
   q = sh.normalize (sh.cross (x = 1.0; y = x; z = 0.5) (x = 0.0 - x; y = 1.0; z = 2.0))
-  (a = sh.smoothstep 0.0 1.0 x + sh.mix 1.0 3.0 x + sh.clamp (x * 4.0 - 1.0) 0.0 1.0 + sh.step 0.4 x; \
+  (a = sh.smoothstep 0.0 1.0 x + sh.mix 1.0 3.0 x + sh.clamp 0.0 1.0 (x * 4.0 - 1.0) + sh.step 0.4 x; \
    c = float (sh.countOneBits u) + 100.0 * float (sh.firstLeadingBit u) + 10000.0 * float (sh.firstTrailingBit u); \
    d = float (sh.reverseBits u / UInt' 32 65536); \
    e = sh.bitcastF32 (sh.bitcastU32 x + UInt' 32 1) - x; \
