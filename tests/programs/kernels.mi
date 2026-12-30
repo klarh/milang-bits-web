@@ -1,6 +1,6 @@
 -- scene: kernels beyond out[i] = f i (WebGPU): scatter, accumulate (with
--- clear), bin, scan, order, tiled and sized, each read back and checked
--- against the CPU's
+-- clear), bin, scan, order, tiled and sized, and kernels defined and run
+-- by name, each read back and checked against the CPU's
 scene = import "../../scene3d-web/scene3d-web.mi"
 _l = import "std/list"
 sh = scene.shader
@@ -29,6 +29,8 @@ keyF i b = float (scrambled i) * 0.25 - 100.0
 paired i j e b = (s = e * float i; n = 1.0)
 added x y = (s = x.s + y.s; n = x.n + y.n)
 doubled i b = i * 2
+-- (defined, run by name, and defined again)
+times k i b = i * k
 
 el2 data k = default (s = 0.0; n = 0.0) (_l.at data k)
 el data k = default (key = 0; index = 0 - 1) (_l.at data k)
@@ -51,6 +53,8 @@ verdict name data = name ->
   "of" = ordered keyF 70000 data
   "pairs" = len data == 70 && all (\i -> (el2 data i).s == float i * 19900.0 && (el2 data i).n == 200.0) (range 0 70)
   "twice" = data == map (\i -> i * 2) (range 0 300)
+  "named" = data == map (\i -> i * 3) (range 0 50)
+  "renamed" = data == map (\i -> i * 5) (range 0 50)
   _ = 0
 
 step world log msg =
@@ -93,4 +97,10 @@ main world =
   _ = scene.read world "s" "pairs"
   _ = scene.run world "s" (scene.sized 128 (scene.kernel [] doubled)) (from = (); out = "twice"; n = 300)
   _ = scene.read world "s" "twice"
+  _ = scene.define world "s" "times" (scene.kernel [] (times 3))
+  _ = scene.run world "s" "times" (from = (); out = "named"; n = 50)
+  _ = scene.read world "s" "named"
+  _ = scene.define world "s" "times" (scene.kernel [] (times 5))
+  _ = scene.run world "s" "times" (from = (); out = "renamed"; n = 50)
+  _ = scene.read world "s" "renamed"
   world.page.serve (state = ""; step = step)

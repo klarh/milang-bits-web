@@ -650,6 +650,7 @@ var<workgroup> mg_tile: array<${k.srcTy}, ${S}>;` + head + `
 }`;
     }
   };
+  const madeOf = new WeakMap();
   const pipeOf = (code, label) => {
     if (!kernels.has(code)) {
       wgsls.set(label, code);
@@ -696,7 +697,11 @@ var<workgroup> mg_tile: array<${k.srcTy}, ${S}>;` + head + `
     const counts = k.kind === "bin" ? keep(d.counts, { k: "i", n: 1, fields: [] }, d.cells, null) : null;
     const out = k.kind === "scatter" || k.kind === "accumulate" ? existing(d.out, k)
       : k.kind === "order" ? temp(count * 8) : keep(d.out, k.out, count, null);
-    const code = kernelWgsl(k), pipe = pipeOf(code, label), entries = ins.map((b, j) => ({ binding: j, resource: { buffer: b } }));
+    // (a kernel's code and pipeline, made once for each kernel (a defined
+    // one is the same each run))
+    let made = madeOf.get(k);
+    if (!made) { const code = kernelWgsl(k); made = { code, pipe: pipeOf(code, label) }; madeOf.set(k, made); }
+    const code = made.code, pipe = made.pipe, entries = ins.map((b, j) => ({ binding: j, resource: { buffer: b } }));
     entries.push({ binding: ins.length, resource: k.kind === "order" ? { buffer: out, size: count * 8 } : { buffer: out } });
     if (k.uniforms.length) {
       const lay = layoutOf(k.uniforms), f32 = new Float32Array(Math.max(4, lay.size / 4));
@@ -1140,7 +1145,7 @@ const open = (d) => {
   if (!el) { el = document.createElement("canvas"); el.id = d.id; parentOf(d.parent).appendChild(el); }
   el.style.display = "block"; el.style.touchAction = "none";
   const s = { el, w: d.width || 640, h: d.height || 360, fit: d.fit || "contain", gfx: null, last: null,
-              frames: null, waiting: false, lastT: 0, pointer: null, listeners: [] };
+              frames: null, waiting: false, lastT: 0, pointer: null, listeners: [], defs: new Map() };
   scenes.set(d.id, s);
   resize(s);
   window.addEventListener("resize", () => resize(s));
@@ -1173,7 +1178,19 @@ milang.on("scene.draw", (d) => {
   if (!s.gfx) s.waiting = false;
 });
 milang.on("scene.buffer", (d) => { const s = open(d); later(s, () => s.gfx.buffer(d)); });
-milang.on("scene.run", (d) => { const s = open(d); later(s, () => s.gfx.run(d)); });
+// (kernels defined: by name, run by it, in turn with the runs (a name
+// defined again holds for the runs after); on WebGL2 kept too, its runs
+// failing as any run there does)
+milang.on("scene.define", (d) => { const s = open(d); later(s, () => { s.defs.set(d.name, d.kernel); }); });
+milang.on("scene.run", (d) => {
+  const s = open(d);
+  later(s, () => {
+    if (typeof d.kernel !== "string") return s.gfx.run(d);
+    const k = s.defs.get(d.kernel);
+    if (!k) throw new Error("scene.run: no kernel " + d.kernel + " defined (scene.define)");
+    return s.gfx.run(Object.assign({}, d, { kernel: k }));
+  });
+});
 milang.on("scene.clear", (d) => { const s = open(d); later(s, () => s.gfx.clear(d)); });
 milang.on("scene.texture", (d) => { const s = open(d); later(s, () => s.gfx.texture(d)); });
 milang.on("scene.read", (d) => {
