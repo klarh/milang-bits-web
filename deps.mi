@@ -1,3 +1,3 @@
 -- Package dependencies (milang add, milang update)
 html = import' "github:klarh/milang-bits/html@v0.4.0" (sha256 = "7503b5cd144c5334185be4367af9fc902c62f6efb4711e451f9386f25c3254ba")
-scene3d = import' "github:klarh/milang-bits/scene3d-core@v0.7.4" (sha256 = "3a0bd837bc002451b64c397fe5173ee40c3ad10321ad1cce9bbec2dcb1b6a9c0")
+scene3d = import' "github:klarh/milang-bits/scene3d-core@v0.8.0" (sha256 = "30dd107b614600f8baaa9dac589c83d054919c762ba4934dcd5c36797f0c2ea1")
