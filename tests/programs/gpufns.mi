@@ -1,0 +1,56 @@
+-- scene: the GPU's built-in functions in a kernel (WebGPU), computed on
+-- the CPU too, and compared; buffers of u32s and of vectors of i32s, in
+-- and out
+scene = import "../../scene3d-web/scene3d-web.mi"
+_l = import "std/list"
+sh = scene.shader
+{(+); (-); (*); (/)} = scene.ops
+
+n = 40
+xs = map (\i -> float i / 37.0 - 0.0987) (range 0 n)
+us = map (\i -> UInt' 32 (i * 2654435761 + 12345)) (range 0 n)
+ivs = map (\i -> (x = i - 7; y = i % 5; z = 3 - i)) (range 0 n)
+ins = [sh.field "xs" sh.f32, sh.field "us" sh.u32, sh.field "iv" (sh.ivec 3)]
+
+fns i b =
+  x = b.xs i
+  u = b.us i
+  v = b.iv i
+  p = sh.unpack4x8unorm (sh.pack4x8unorm (x = x; y = 0.5; z = 1.0 - x; w = 0.25))
+  h = sh.unpack2x16float (sh.pack2x16float (x = x * 3.0; y = 0.0 - x))
+  q = sh.normalize (sh.cross (x = 1.0; y = x; z = 0.5) (x = 0.0 - x; y = 1.0; z = 2.0))
+  (a = sh.smoothstep 0.0 1.0 x + sh.mix 1.0 3.0 x + sh.clamp (x * 4.0 - 1.0) 0.0 1.0 + sh.step 0.4 x; \
+   c = float (sh.countOneBits u) + 100.0 * float (sh.firstLeadingBit u) + 10000.0 * float (sh.firstTrailingBit u); \
+   d = float (sh.reverseBits u / UInt' 32 65536); \
+   e = sh.bitcastF32 (sh.bitcastU32 x + UInt' 32 1) - x; \
+   f = p.x + p.y * 10.0 + p.z * 100.0 + h.x + h.y; \
+   g = float (v.x + v.y * v.z) + float (sh.firstLeadingBit v.x) + sh.table [0.5, 1.5, 2.5] (i % 3); \
+   k = q.x + q.y + q.z + sh.fract (x * 7.0) + sh.inverseSqrt (x + 1.0) + sh.fma x 2.0 1.0; \
+   uo = u * UInt' 32 3 + UInt' 32 1; \
+   vo = sh.max (v * 2) (0 - 5))
+
+-- (the CPU's, of the same function)
+cpu = map (\i -> fns i (xs = \j -> default 0.0 (_l.at xs j); us = \j -> default 0 (_l.at us j); iv = \j -> default (x = 0; y = 0; z = 0) (_l.at ivs j))) (range 0 n)
+
+near a b = (a - b) * (a - b) <= 0.0001 * (1.0 + a * a)
+same g c = near g.a c.a && g.c == c.c && g.d == c.d && near g.e c.e && near g.f c.f && near g.g c.g && near g.k c.k \
+  && g.uo == c.uo && g.vo.x == c.vo.x && g.vo.y == c.vo.y && g.vo.z == c.vo.z
+shown msg =
+  bad = filter (\i -> not (same (default (a = 0) (_l.at msg.data.data i)) (default (a = 0) (_l.at cpu i)))) (range 0 n)
+  if (len msg.data.data /= n) ("n=" + toString (len msg.data.data)) \
+    (if (len bad == 0) "same" ("differ at " + join "," (map toString bad) + ": " + toString (_l.at msg.data.data (default 0 (_l.at bad 0))) + " vs " + toString (_l.at cpu (default 0 (_l.at bad 0)))))
+
+step world log msg =
+  _ = if (scene.isReady msg) (world.page.set (id = "ready"; html = "ready:" + msg.data.backend + ":" + msg.data.error)) (Ok 0)
+  log2 = if (scene.isData msg) (log + msg.data.name + "=" + shown msg + msg.data.error + "|") log
+  _ = world.page.set (id = "log"; html = log2)
+  log2
+
+main world =
+  _ = scene.open world (id = "s"; width = 100; height = 50; fit = "none"; backend = "webgpu")
+  _ = scene.buffer world "s" "xs" sh.f32 xs
+  _ = scene.buffer world "s" "us" sh.u32 us
+  _ = scene.buffer world "s" "iv" (sh.ivec 3) ivs
+  _ = scene.run world "s" (scene.kernel ins fns) (from = (xs = "xs"; us = "us"; iv = "iv"); out = "r"; n = n)
+  _ = scene.read world "s" "r"
+  world.page.serve (state = ""; step = step)

@@ -137,7 +137,7 @@ const meshArrays = (d) => {
 // ── an item's own stages: their uniforms' layout (WGSL's, for a uniform
 // buffer) and values, and a key for its pipeline ──
 const UTYPES = { float: ["f32", 4, 4, 1], int: ["i32", 4, 4, 1], vec2: ["vec2f", 8, 8, 2], vec3: ["vec3f", 16, 12, 3], vec4: ["vec4f", 16, 16, 4],
-                 mat4: ["mat4x4f", 16, 64, 16] };
+                 mat2: ["mat2x2f", 8, 16, 4], mat3: ["mat3x3f", 16, 48, 12], mat4: ["mat4x4f", 16, 64, 16] };
 const ownOf = (it) => [...(it.vert ? it.vert.uniforms : []), ...(it.shade ? it.shade.uniforms : [])];
 const stagesKey = (it) => (it.inst ? it.inst.ty + ":" + it.inst.pos + "|" : "") + (it.vert ? it.vert.wgsl : "") + "|" + (it.shade ? it.shade.wgsl + "|" + it.shade.n : "") + "|" +
   ownOf(it).map((u) => u.name + ":" + u.ty).join(",");
@@ -160,7 +160,9 @@ const packInto = (f32, base, own) => {
   const i32 = new Int32Array(f32.buffer);
   layoutOf(own).fields.forEach((f, k) => {
     const v = own[k].val, at = base + f.off / 4;
-    if (f.ty === "int") i32[at] = v; else if (f.n === 1) f32[at] = v; else f32.set(v, at);
+    if (f.ty === "int") i32[at] = v; else if (f.n === 1) f32[at] = v;
+    else if (f.ty === "mat3") for (let c = 0; c < 3; c++) f32.set(v.slice(3 * c, 3 * c + 3), at + 4 * c);
+    else f32.set(v, at);
   });
 };
 
@@ -168,7 +170,7 @@ const packInto = (f32, base, own) => {
 // unpacked ──
 const roundUp = (x, a) => Math.ceil(x / a) * a;
 const storeOf = (L) => {
-  if (L.k === "f" || L.k === "i") return { align: 4, size: 4 };
+  if (L.k === "f" || L.k === "i" || L.k === "u") return { align: 4, size: 4 };
   if (L.k === "v") return { align: L.n === 2 ? 8 : 16, size: L.n * 4 };
   if (L.k === "m") { const c = storeOf({ k: "v", n: L.n }); return { align: c.align, size: roundUp(c.size, c.align) * L.n, col: roundUp(c.size, c.align) }; }
   let off = 0, align = 4;
@@ -182,19 +184,28 @@ const storeOf = (L) => {
 };
 const strideOf = (L) => { const st = storeOf(L); return roundUp(st.size, st.align); };
 // (what two layouts' bytes have in common: their kinds, not their names)
-const sigOf = (L) => L.k === "s" ? "s(" + L.fields.map((f) => sigOf(f.l)).join(",") + ")" : L.k + L.n;
+const sigOf = (L) => L.k === "s" ? "s(" + L.fields.map((f) => sigOf(f.l)).join(",") + ")" : L.k + L.n + (L.e && L.e !== "f" ? L.e : "");
 const VEC = ["x", "y", "z", "w"];
 const packEl = (L, v, f32, i32, at) => {
   if (L.k === "f") f32[at / 4] = v;
-  else if (L.k === "i") i32[at / 4] = v;
-  else if (L.k === "v") { const xs = Array.isArray(v) ? v : Object.values(v); for (let k = 0; k < L.n; k++) f32[at / 4 + k] = xs[k]; }
+  else if (L.k === "i" || L.k === "u") i32[at / 4] = v | 0;
+  else if (L.k === "v") {
+    const xs = Array.isArray(v) ? v : Object.values(v);
+    if (L.e && L.e !== "f") for (let k = 0; k < L.n; k++) i32[at / 4 + k] = xs[k] | 0;
+    else for (let k = 0; k < L.n; k++) f32[at / 4 + k] = xs[k];
+  }
   else if (L.k === "m") { const st = storeOf(L); for (let c = 0; c < L.n; c++) packEl({ k: "v", n: L.n }, v["c" + c], f32, i32, at + c * st.col); }
   else for (const f of storeOf(L).fields) packEl(f.l, v[f.name], f32, i32, at + f.at);
 };
 const unpackEl = (L, f32, i32, at) => {
   if (L.k === "f") return f32[at / 4];
   if (L.k === "i") return i32[at / 4];
-  if (L.k === "v") { const o = {}; for (let k = 0; k < L.n; k++) o[VEC[k]] = f32[at / 4 + k]; return o; }
+  if (L.k === "u") return i32[at / 4] >>> 0;
+  if (L.k === "v") {
+    const o = {};
+    for (let k = 0; k < L.n; k++) o[VEC[k]] = L.e === "i" ? i32[at / 4 + k] : L.e === "u" ? i32[at / 4 + k] >>> 0 : f32[at / 4 + k];
+    return o;
+  }
   if (L.k === "m") { const st = storeOf(L), o = {}; for (let c = 0; c < L.n; c++) o["c" + c] = unpackEl({ k: "v", n: L.n }, f32, i32, at + c * st.col); return o; }
   const o = {};
   for (const f of storeOf(L).fields) o[f.name] = unpackEl(f.l, f32, i32, at + f.at);
@@ -668,6 +679,8 @@ const initWebGL2 = (s) => {
         const l = P.mine[v.name];
         if (v.ty === "int") gl.uniform1i(l, v.val); else if (v.ty === "float") gl.uniform1f(l, v.val);
         else if (v.ty === "mat4") gl.uniformMatrix4fv(l, false, v.val);
+        else if (v.ty === "mat3") gl.uniformMatrix3fv(l, false, v.val);
+        else if (v.ty === "mat2") gl.uniformMatrix2fv(l, false, v.val);
         else gl["uniform" + v.ty.slice(3) + "fv"](l, v.val);
       }
       const u = uniforms(fr, it, cam);
