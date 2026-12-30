@@ -928,7 +928,7 @@ void main() {
   ` + shade.rty + ` r = mg_shade(s);` + (shade.discard ? "\n  if (r.mdiscard) discard;" : "") + `
   o = ` + (shade.n === 4 ? "vec4(mg_fog(" + col + ".rgb), " + col + ".a);" : "vec4(mg_fog(" + col + "), v_c.a);") +
     more.map((m) => "\n  o" + m.k + " = " + (m.n === 4 ? "r.m" + m.id : "vec4(r.m" + m.id + ", 1.0)") + ";").join("") +
-    (shade.depth ? "\n  gl_FragDepth = r.mdepth;" : "") + `
+    (shade.depth ? "\n  gl_FragDepth = 0.5 + 0.5 * r.mdepth;" : "") + `
 }` : `
 void main() {
   vec3 rgb = v_c.rgb;
@@ -1036,7 +1036,9 @@ const initWebGL2 = (s) => {
     gl.depthMask(true);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.depthMask(!over);
-    const cam = camOf(fr, tg.aspect, false);
+    // (depth 0 near to 1 far, as WebGPU's, in GL's -1 to 1: so a shading
+    // function's depth, from s.proj, is the same on both)
+    const cam = camOf(fr, tg.aspect, true);
     for (const it of fr.items) {
       const m = meshes.get(it.mesh);
       if (!m) continue;

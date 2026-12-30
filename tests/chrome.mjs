@@ -8,7 +8,7 @@
 // WebGL2 is SwiftShader's (software), so no GPU is needed; WebGPU needs
 // the machine's (gpu).
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -67,6 +67,8 @@ while (steps.length && Date.now() < until) {
 }
 await new Promise((r) => setTimeout(r, 200));
 const final = c.final ? await evaluate(c.final) : null;
+// (SHOT=file.png: the page as it is then, too)
+if (process.env.SHOT) writeFileSync(process.env.SHOT, Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));
 console.log(JSON.stringify({ done: steps.length === 0, left: steps.length, final, errors }));
 ws.close();
 quit(0);
