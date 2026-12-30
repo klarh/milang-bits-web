@@ -75,6 +75,12 @@ const perspective = (fovDeg, aspect, near, far, zeroToOne) => {
   return new Float32Array([f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, zeroToOne ? far * nf : (far + near) * nf, -1,
                            0, 0, zeroToOne ? far * near * nf : 2 * far * near * nf, 0]);
 };
+// (a camera with ortho > 0: orthographic, ortho the view's half-height)
+const orthographic = (half, aspect, near, far, zeroToOne) => {
+  const nf = 1 / (near - far);
+  return new Float32Array([1 / (half * aspect), 0, 0, 0, 0, 1 / half, 0, 0, 0, 0, zeroToOne ? nf : 2 * nf, 0,
+                           0, 0, zeroToOne ? near * nf : (far + near) * nf, 1]);
+};
 // place * yaw (y) * pitch (x) * roll (z) * scale
 const model = (p, r, s) => {
   const [cy, sy, cx, sx, cz, sz] = [Math.cos(r[0]), Math.sin(r[0]), Math.cos(r[1]), Math.sin(r[1]), Math.cos(r[2]), Math.sin(r[2])];
@@ -104,7 +110,7 @@ const uniforms = (fr, it, cam) => {
   return u;
 };
 const camOf = (fr, aspect, zeroToOne) => {
-  const c = fr.camera, view = lookAt(c.eye, c.target, c.up), proj = perspective(c.fov, aspect, c.near, c.far, zeroToOne);
+  const c = fr.camera, view = lookAt(c.eye, c.target, c.up), proj = c.ortho > 0 ? orthographic(c.ortho, aspect, c.near, c.far, zeroToOne) : perspective(c.fov, aspect, c.near, c.far, zeroToOne);
   return { view, proj, vp: mul(proj, view) };
 };
 
