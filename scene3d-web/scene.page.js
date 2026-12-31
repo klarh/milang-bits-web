@@ -970,7 +970,7 @@ var<workgroup> mg_tile: array<${k.srcTy}, ${S}>;` + head + `
       if (kindOf(texs.get(t.name)) !== "f") throw new Error("scene.run: kernels read textures of colours, filtered (" + t.name + " is not)");
     }
     const pow2 = (x) => { let p = 256; while (p < x) p *= 2; return p; };
-    const count = kind === "scan" ? n + 1 : kind === "order" ? pow2(n) : kind === "bin" ? d.cells * k.cap : app ? (d.cap ?? n) : n;
+    const count = kind === "scan" ? n + 1 : kind === "order" ? pow2(n) : kind === "bin" ? d.cells * k.cap : app ? (d.cap || n) : n;
     // (buffers kept made first: making one submits what is encoded, and
     // this run's temporary buffers with it)
     const res = kind === "order" ? keep(d.out, k.out, n, null) : null;
