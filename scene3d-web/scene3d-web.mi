@@ -16,15 +16,18 @@
 -- On a page, open's scene is a canvas: fit "contain" (or "none"), in the
 -- element parent, backend "auto" (WebGPU, else WebGL2), "webgpu" or
 -- "webgl2". WebGL2 has no compute and draws an instanced item once.
+-- WebGPU uses f16s, subgroups and filtered 32-bit floats where the
+-- device has them (a page's ?nofeatures: none, for tests).
 -- frames and pointer are as the canvas package's.
 
 _page = import' "scene.h" (())
 {scene3d} = import "../deps.mi"
-{shader; frame; camera; light; defaultLight; fog; noFog; item; at; turned; scaled; scaled3; colored; coloredA; unlit \
+{shader; frame; camera; orthographic; light; defaultLight; lights; sunLight; pointLight; fog; noFog; item; at; turned; scaled; scaled3; colored; coloredA; unlit \
 ; surface; shaded; lit; ops; vertexIn; vertex; instances; meshOf; box; sphere; torus; grid; kernel; reduce \
 ; open; mesh; draw; skip; drawing; frames; stopFrames; pointer; buffer; run; define; read; isData; isReady; isFrame; isPointer \
 ; sized; scatter; accumulate; bin; scan; order; tiled; clear; topology; attribute; attributes; culled \
-; into; intoAll; passes; texture; image; post} = scene3d
+; update; separate; copy; append; paint; counted \
+; into; intoAll; depthInto; passes; texture; image; imageWith; post} = scene3d
 
 -- ── On a page: timing, and blending ─────────────────────────────
 --
@@ -42,7 +45,8 @@ _page = import' "scene.h" (())
 -- the draws; drawMs a draw's ms; timed whether the device has timestamps
 -- (Chrome rounds them to 100 us: sums over many runs are fair).
 -- A frame <- (blend = "add") (or "subtract") draws each item added to
--- (taken from) what is there, with no depth test: densities seen through.
+-- (taken from) what is there, with no depth test: densities seen through
+-- (and see scene3d-core's other blends).
 
 -- | Kernel k, timed under label
 labelled label k = k <- (label = label)

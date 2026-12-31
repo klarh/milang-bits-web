@@ -1,0 +1,94 @@
+-- scene: kernels updating in place (update), a record's fields into
+-- buffers of their own (separate), buffers copied, kernels compacting
+-- (append), runs as many as a buffer on the GPU says (count),
+-- subgroups, f16 storage (halfField), textures painted by kernels (paint)
+-- and read by them; each read back and named by what it shows (WebGPU;
+-- the page's ?nofeatures: no f16s or subgroups)
+scene = import "../../scene3d-web/scene3d-web.mi"
+_l = import "std/list"
+sh = scene.shader
+{(+); (-); (*); (/)} = scene.ops
+
+grown i me b = me * 2.0 + float i + b.w 0
+pair = sh.struct "Pair" [sh.field "a" sh.i32, sh.field "c" sh.f32]
+halves i b = (a = i * 2; c = float i * 0.5)
+stepped i me b = me <- (a = me.a + 1; c = me.c * 4.0)
+thirds i b = (keep = i % 3 == 0; val = i * 10)
+plusOne i b = b.kept i + 1
+grouped i b =
+  l = sh.subgroupLane ()
+  sz = sh.subgroupSize ()
+  ok = sh.subgroupAdd 1 == sz && sh.subgroupExclusiveAdd 1 == l && sh.subgroupBroadcastFirst l == 0 \
+    && sh.subgroupShuffle (l * 3) l == l * 3 && sh.subgroupMax l == sz - 1 && sh.subgroupAll (l < sz)
+  (ok = if ok 1 0; size = sz; elect = if (sh.subgroupElect ()) 1 0)
+body = sh.struct "Body" [sh.halfField "pos" (sh.vec 3), sh.field "mass" sh.f32]
+moved i me b = me <- (pos = me.pos * 2.0; mass = me.mass + 1.0)
+painted p b = (r = float p.x / 7.0; g = float p.y / 7.0; b = b.k 0)
+turned p b =
+  c = sh.load "pt" p
+  (r = 1.0 - c.x; g = c.y; b = c.z; a = 1.0)
+sampled i b = (sh.sample "pt2" (x = 0.9375; y = 0.0625)).x + (sh.load "pt2" (x = 0; y = 7)).y * 10.0 + float i * 100.0
+
+at xs i = default 0 (_l.at xs i)
+-- (what a read shows, by its name)
+shown name d = name ->
+  "g" = if (d == map (\i -> float (3 * i + 1)) (range 0 10)) "ok" "bad"
+  "sa" = if (d == [0, 2, 4, 6, 8]) "made" (if (d == [1, 3, 5, 7, 9]) "updated" "bad")
+  "sc" = if (d == [0.0, 0.5, 1.0, 1.5, 2.0]) "made" (if (d == [0.0, 2.0, 4.0, 6.0, 8.0]) "updated" "bad")
+  "sd" = if (d == [0.0, 2.0, 4.0, 6.0, 8.0]) "ok" "bad"
+  "nk" = toString d
+  "kept" = if (_l.sort (_l.take 34 d) == map (\i -> 30 * i) (range 0 34)) "ok" "bad"
+  "few" = if (len d == 10 && len (filter (\v -> v % 30 == 0 && v < 1000) d) == 10) "ok" "bad"
+  "p1" = if (_l.sort (_l.take 34 d) == map (\i -> 30 * i + 1) (range 0 34) && _l.drop 34 d == map (\i -> 0) (range 0 16)) "ok" "bad"
+  "grp" = _grouped d
+  "bodies" = _bodies d
+  "sampled" = toString d
+  _ = "?"
+_grouped d =
+  sz = (default (size = 0) (_l.at d 0)).size
+  (if (sz == 1) "one" "many") + (if (len (filter (\g -> g.ok == 1 && g.size == sz) d) == 256 && len (filter (\g -> g.elect == 1) d) == 256 / sz) ":ok" ":bad")
+_bodies d =
+  b = default (pos = (x = 0.0; y = 0.0; z = 0.0); mass = 0.0) (_l.at d 0)
+  (if (b.pos.x == 2.0) "f16" (if (b.pos.x == 2.00048828125) "f32" (toString b.pos.x))) + (if (b.mass == 2.000244140625 && b.pos.y == 4.0) "" ":bad")
+
+step world log msg =
+  _ = if (scene.isReady msg) (world.page.set (id = "ready"; html = "ready:" + msg.data.backend + ":" + msg.data.error)) (Ok 0)
+  log2 = if (scene.isData msg) (log + msg.data.name + "=" + shown msg.data.name msg.data.data + msg.data.error + "|") log
+  _ = world.page.set (id = "log"; html = log2)
+  log2
+
+main world =
+  _ = scene.open world (id = "s"; width = 100; height = 50; fit = "none"; backend = "webgpu")
+  _ = scene.buffer world "s" "w" sh.f32 [1.0]
+  _ = scene.buffer world "s" "g" sh.f32 (map float (range 0 10))
+  _ = scene.run world "s" (scene.update sh.f32 [sh.field "w" sh.f32] grown) (from = (w = "w"); out = "g"; n = 10)
+  _ = scene.read world "s" "g"
+  _ = scene.run world "s" (scene.separate (scene.kernel [] halves)) (from = (); outs = (a = "sa"; c = "sc"); n = 5)
+  _ = scene.read world "s" "sa"
+  _ = scene.read world "s" "sc"
+  _ = scene.run world "s" (scene.separate (scene.update pair [] stepped)) (from = (); outs = (a = "sa"; c = "sc"); n = 5)
+  _ = scene.read world "s" "sa"
+  _ = scene.read world "s" "sc"
+  _ = scene.copy world "s" "sc" "sd"
+  _ = scene.read world "s" "sd"
+  _ = scene.run world "s" (scene.append [] thirds) (from = (); out = "kept"; counts = "nk"; n = 100; cap = 50)
+  _ = scene.read world "s" "nk"
+  _ = scene.read world "s" "kept"
+  _ = scene.run world "s" (scene.append [] thirds) (from = (); out = "few"; counts = "nf"; n = 100; cap = 10)
+  _ = scene.read world "s" "few"
+  _ = scene.run world "s" (scene.kernel [sh.field "kept" sh.i32] plusOne) (from = (kept = "kept"); out = "p1"; n = 50; count = (buffer = "nk"; at = 0))
+  _ = scene.read world "s" "p1"
+  _ = scene.run world "s" (scene.kernel [] grouped) (from = (); out = "grp"; n = 256)
+  _ = scene.read world "s" "grp"
+  -- (1 + 2^-12, 2: an f16 keeps 1 and 2, an f32 both)
+  _ = scene.buffer world "s" "bodies" body [(pos = (x = 1.000244140625; y = 2.0; z = 0.0 - 3.0); mass = 1.000244140625)]
+  _ = scene.run world "s" (scene.update body [] moved) (from = (); out = "bodies"; n = 1)
+  _ = scene.read world "s" "bodies"
+  _ = scene.buffer world "s" "k" sh.f32 [0.25]
+  _ = scene.texture world "s" "pt" (width = 8; height = 8; format = "rgba8")
+  _ = scene.texture world "s" "pt2" (width = 8; height = 8; format = "rgba8")
+  _ = scene.run world "s" (scene.paint [sh.field "k" sh.f32] painted) (from = (k = "k"); out = "pt")
+  _ = scene.run world "s" (scene.paint [] turned) (from = (); out = "pt2")
+  _ = scene.run world "s" (scene.kernel [] sampled) (from = (); out = "sampled"; n = 2)
+  _ = scene.read world "s" "sampled"
+  world.page.serve (state = ""; step = step)

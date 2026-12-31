@@ -36,6 +36,10 @@ run_js = lambda code: '(() => { %s; return true })()' % code
 
 px = lambda x, y, id='c': ('(() => { const c = document.getElementById(%s); if (!c) return null;'
                            ' return [...c.getContext("2d").getImageData(%d, %d, 1, 1).data].join(",") })()') % (js(id), x, y)
+scene_px_at = lambda sid, x, y, v: '(async () => window.milangScene && (await window.milangScene.pixel(%s, %d, %d)) === %s)()' % (js(sid), x, y, js(v))
+# (within 1 of v in each channel: GPUs round halves either way)
+scene_px_near = lambda sid, x, y, v: ('(async () => { if (!window.milangScene) return false; const p = (await window.milangScene.pixel(%s, %d, %d)).split(",").map(Number);'
+    ' const w = %s.split(",").map(Number); return p.length === 4 && p.every((c, k) => Math.abs(c - w[k]) <= 1); })()') % (js(sid), x, y, js(v))
 scene_px_is = lambda x, y, v: '(async () => window.milangScene && (await window.milangScene.pixel("s", %d, %d)) === %s)()' % (x, y, js(v))
 key = lambda t, code: run_js('window.dispatchEvent(new KeyboardEvent(%s, {code: %s, key: %s}))' % (js(t), js(code), js(code)))
 pointer = lambda t, x, y: run_js('const c = document.getElementById("c"), r = c.getBoundingClientRect();'
@@ -184,8 +188,42 @@ CASES = [
     dict(name='instanced-webgpu', file='tests/programs/instanced.mi', threads=['none'], gpu=True, skip='ready:none',
          steps=['(document.getElementById("log")?.textContent ?? "").startsWith("ready:")', scene_px_is(42, 50, '255,0,0,255'),
                 scene_px_is(158, 50, '255,0,0,255'), scene_px_is(100, 50, '0,0,0,255'), scene_px_is(100, 20, '0,255,0,255'),
-                scene_px_is(100, 80, '0,255,0,255')],
+                scene_px_is(100, 80, '0,255,0,255'), scene_px_at('c', 42, 50, '255,0,0,255'), scene_px_at('c', 158, 50, '0,0,0,255')],
          final='document.getElementById("log").textContent', want='ready:webgpu:'),
+    # GPU-sized work, in place, separate, copy, append, subgroups, f16, paint (WebGPU); and without the device's features
+    dict(name='gpu2-webgpu', file='tests/programs/gpu2.mi', threads=['none'], gpu=True, skip='ready:none',
+         steps=['(document.getElementById("log")?.textContent ?? "").includes("sampled=") || (document.getElementById("ready")?.textContent ?? "").startsWith("ready:none")'],
+         final='document.getElementById("ready").textContent + "|" + document.getElementById("log").textContent',
+         want='ready:webgpu:|' + 'g=ok|sa=made|sc=made|sa=updated|sc=updated|sd=ok|nk=[34]|kept=ok|few=ok|p1=ok|grp=%s:ok|bodies=%s|sampled=[10, 110]|' % ('many', 'f16')),
+    dict(name='gpu2-nofeatures-webgpu', file='tests/programs/gpu2.mi', threads=['none'], query='?nofeatures', gpu=True, skip='ready:none',
+         steps=['(document.getElementById("log")?.textContent ?? "").includes("sampled=") || (document.getElementById("ready")?.textContent ?? "").startsWith("ready:none")'],
+         final='document.getElementById("ready").textContent + "|" + document.getElementById("log").textContent',
+         want='ready:webgpu:|' + 'g=ok|sa=made|sc=made|sa=updated|sc=updated|sd=ok|nk=[34]|kept=ok|few=ok|p1=ok|grp=%s:ok|bodies=%s|sampled=[10, 110]|' % ('one', 'f32')),
+    # lights, blends, shadows, mipmaps, wraps and 32-bit floats, on both backends
+    dict(name='extras-webgpu', file='tests/programs/extras.mi', threads=['none'], query='?arg=webgpu', gpu=True, skip='ready:none',
+         steps=['(document.getElementById("log")?.textContent ?? "").startsWith("ready:")',
+                scene_px_near('suns', 100, 50, '102,49,0,255'), scene_px_near('sunsLit', 100, 50, '102,49,0,255'),
+                scene_px_near('point', 100, 50, '127,127,127,255'), scene_px_near('range', 100, 50, '25,25,25,255'),
+                scene_px_near('multiply', 100, 50, '0,0,0,255'), scene_px_near('min', 100, 50, '0,0,0,255'),
+                scene_px_near('max', 100, 50, '255,255,127,255'), scene_px_near('none', 100, 50, '0,255,0,255'),
+                scene_px_near('shadows', 100, 50, '0,0,0,255'), scene_px_near('shadows', 120, 50, '255,0,0,255'),
+                scene_px_near('shadows', 80, 50, '255,0,0,255'), scene_px_near('shadows', 130, 50, '255,0,0,255'),
+                scene_px_near('mips', 25, 25, '127,0,127,255'), scene_px_near('mips', 25, 75, '127,0,127,255'),
+                scene_px_near('mips', 75, 50, '255,0,0,255'), scene_px_near('mips', 125, 50, '0,255,0,255'),
+                scene_px_near('mips', 175, 50, '127,0,127,255')],
+         final='document.getElementById("log").textContent', want='ready:webgpu:'),
+    dict(name='extras-webgl2', file='tests/programs/extras.mi', threads=['none'], query='?arg=webgl2',
+         steps=['(document.getElementById("log")?.textContent ?? "").startsWith("ready:")',
+                scene_px_near('suns', 100, 50, '102,49,0,255'), scene_px_near('sunsLit', 100, 50, '102,49,0,255'),
+                scene_px_near('point', 100, 50, '127,127,127,255'), scene_px_near('range', 100, 50, '25,25,25,255'),
+                scene_px_near('multiply', 100, 50, '0,0,0,255'), scene_px_near('min', 100, 50, '0,0,0,255'),
+                scene_px_near('max', 100, 50, '255,255,127,255'), scene_px_near('none', 100, 50, '0,255,0,255'),
+                scene_px_near('shadows', 100, 50, '0,0,0,255'), scene_px_near('shadows', 120, 50, '255,0,0,255'),
+                scene_px_near('shadows', 80, 50, '255,0,0,255'), scene_px_near('shadows', 130, 50, '255,0,0,255'),
+                scene_px_near('mips', 25, 25, '127,0,127,255'), scene_px_near('mips', 25, 75, '127,0,127,255'),
+                scene_px_near('mips', 75, 50, '255,0,0,255'), scene_px_near('mips', 125, 50, '0,255,0,255'),
+                scene_px_near('mips', 175, 50, '127,0,127,255')],
+         final='document.getElementById("log").textContent', want='ready:webgl2:'),
     dict(name='canvas', file='tests/programs/canvas.mi', threads=['none', 'async'],
          steps=[px(20, 20) + ' === "255,0,0,255"', px(50, 20) + ' === "0,0,0,255"', px(85, 10) + ' === "128,128,128,255"',
                 key('keydown', 'ArrowLeft'), px(50, 20) + ' === "0,255,0,255"',
