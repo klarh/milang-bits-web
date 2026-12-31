@@ -790,8 +790,8 @@ const initWebGPU = async (s) => {
   // accumulate's), its uniforms, mg_n (how many it runs for) where its
   // entry reads it, its functions and its entry)
   const OPS = { add: "atomicAdd", min: "atomicMin", max: "atomicMax", and: "atomicAnd", or: "atomicOr", xor: "atomicXor" };
-  const kernelWgsl = (k, store) => {
-    const own = layoutOf(k.uniforms), m = k.ins.length, S = k.size || 64, main = k.main || entryOf(k, S), outs = k.outs || [], tx = k.textures || [];
+  const kernelWgsl = (k, store, packed) => {
+    const own = layoutOf(k.uniforms), m = k.ins.length, S = k.size || 64, main = k.main || entryOf(k, S, packed), outs = k.outs || [], tx = k.textures || [];
     const outTy = k.kind === "accumulate" ? "atomic<" + k.outTy + ">" : k.kind === "order" ? "vec2u" : k.outTy;
     return k.ins.map((b, j) => "@group(0) @binding(" + j + ") var<storage, read> mgb_" + b.id + ": array<" + b.ty + ">;\n").join("") +
       tx.map((t, j) => "@group(0) @binding(" + (64 + 2 * j) + ") var " + t.id + ": texture_2d<f32>;\n" +
@@ -803,6 +803,7 @@ const initWebGPU = async (s) => {
         "@group(0) @binding(" + (m + 1) + ") var<uniform> mgu: MgU;\n" : "") +
       (main.includes("mg_n") ? "@group(0) @binding(" + (m + 2) + ") var<uniform> mg_n: vec4u;\n" : "") +
       (k.kind === "bin" || k.kind === "append" ? "@group(0) @binding(" + (m + 3) + ") var<storage, read_write> mg_counts: array<atomic<i32>>;\n" : "") +
+      (packed ? "@group(0) @binding(" + (m + 4) + ") var<storage, read> mg_starts: array<i32>;\n" : "") +
       k.wgsl + "\n" + main;
   };
   const touch = (k) => k.ins.map((b) => "\n  _ = arrayLength(&mgb_" + b.id + ");").join("");
@@ -811,7 +812,7 @@ const initWebGPU = async (s) => {
     u32: ["k", "x"], i32: ["bitcast<u32>(k) ^ 0x80000000u", "bitcast<i32>(x ^ 0x80000000u)"],
     f32: ["select(bitcast<u32>(k) | 0x80000000u, ~bitcast<u32>(k), (bitcast<u32>(k) & 0x80000000u) != 0u)",
           "bitcast<f32>(select(~x, x ^ 0x80000000u, (x & 0x80000000u) != 0u))"] };
-  const entryOf = (k, S) => {
+  const entryOf = (k, S, packed) => {
     const head = `
 @compute @workgroup_size(${S}) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(num_workgroups) nw: vec3u` +
       (k.kind === "tiled" ? ", @builtin(local_invocation_index) l: u32" : "") + `) {
@@ -836,13 +837,25 @@ const initWebGPU = async (s) => {
   if (r.mat >= 0 && u32(r.mat) < arrayLength(&mg_out)) { ` +
         (k.kind === "scatter" ? "mg_out[r.mat] = r.mval;" : "_ = " + OPS[k.op] + "(&mg_out[r.mat], r.mval);") + ` }
 }`;
-      case "bin": return head + `
+      // (packed: bin c's elements from starts[c], as many as starts[c + 1]
+      // - starts[c] leaves room for)
+      case "bin": if (packed) return head + `
+  if (i >= mg_n.x) { return; }` + touch(k) + `
+  _ = arrayLength(&mg_out);
+  let c = mg_kernel(i32(i));
+  if (c >= 0 && u32(c) + 1u < arrayLength(&mg_starts)) {
+    let s = atomicAdd(&mg_counts[c], 1);
+    let b0 = mg_starts[c];
+    if (s < mg_starts[c + 1] - b0 && u32(b0 + s) < arrayLength(&mg_out)) { mg_out[b0 + s] = i32(i); }
+  }
+}`;
+        return head + `
   if (i >= mg_n.x) { return; }` + touch(k) + `
   _ = arrayLength(&mg_out);
   let c = mg_kernel(i32(i));
   if (c >= 0 && u32(c) < arrayLength(&mg_counts)) {
     let s = atomicAdd(&mg_counts[c], 1);
-    if (s < ${k.cap}) { mg_out[c * ${k.cap} + s] = i32(i); }
+    if (s < i32(mg_n.y)) { mg_out[c * i32(mg_n.y) + s] = i32(i); }
   }
 }`;
       case "scan": return head + `
@@ -904,6 +917,19 @@ var<workgroup> mg_tile: array<${k.srcTy}, ${S}>;` + head + `
     }
   };
   const madeOf = new WeakMap();
+  // (pipelines made off the main thread: a kernel's begun when it is
+  // defined, and a run waiting for its own; one that fails is made again
+  // as runs make them, to say why)
+  const making = new Map();
+  const pipeLater = (code, label) => {
+    code = withSubgroups(code, true);
+    if (kernels.has(code)) return null;
+    if (!making.has(code)) making.set(code, device.createComputePipelineAsync({ layout: "auto", compute: { module: moduleOf(code), entryPoint: "main" } })
+      .then((p) => { if (!kernels.has(code)) { wgsls.set(label, code); kernels.set(code, p); } }, () => {})
+      .finally(() => making.delete(code)));
+    return making.get(code);
+  };
+  const warm = (k) => { if (k && k.ins && k.kind !== "paint") pipeLater(kernelWgsl(k, "", false), k.label || "kernel"); };
   const pipeOf = (code, label) => {
     code = withSubgroups(code, true);
     if (!kernels.has(code)) {
@@ -945,6 +971,12 @@ var<workgroup> mg_tile: array<${k.srcTy}, ${S}>;` + head + `
   const run = (d) => {
     const k = d.kernel, label = k.label || "kernel", S = k.size || 64, kind = k.kind || "map", outs = k.outs || [], outsTo = d.outs || {};
     const tx = k.textures || [], upd = kind === "update", app = kind === "append";
+    // (its pipeline, made off the main thread first: the run waits for it,
+    // and the runs after it for it)
+    if (kind !== "paint") {
+      const pk = kind === "bin" && !!d.starts, have = madeOf.get(k);
+      if (!have || have.store !== (pk ? "|packed" : "")) { const w = pipeLater(kernelWgsl(k, "", pk), label); if (w) return w.then(() => run(d)); }
+    }
     const written = new Set([d.out, d.counts, ...outs.map((o) => outsTo[o.name])].filter((x) => x));
     const ins = k.ins.map((b) => {
       const name = d.from[b.name], have = bufs.get(name);
@@ -954,7 +986,7 @@ var<workgroup> mg_tile: array<${k.srcTy}, ${S}>;` + head + `
       return have.buf;
     });
     const cnt = d.count && d.count.buffer ? d.count : null;
-    if (cnt && ["scan", "order", "bin", "tiled"].includes(kind)) throw new Error("scene.run: a " + kind + "'s count is known beforehand (n)");
+    if (cnt && ["scan", "order", "tiled"].includes(kind)) throw new Error("scene.run: a " + kind + "'s count is known beforehand (n)");
     // (a paint's texture, and the textures a kernel reads)
     let pt = null, n = d.n || 0;
     if (kind === "paint") {
@@ -970,7 +1002,11 @@ var<workgroup> mg_tile: array<${k.srcTy}, ${S}>;` + head + `
       if (kindOf(texs.get(t.name)) !== "f") throw new Error("scene.run: kernels read textures of colours, filtered (" + t.name + " is not)");
     }
     const pow2 = (x) => { let p = 256; while (p < x) p *= 2; return p; };
-    const count = kind === "scan" ? n + 1 : kind === "order" ? pow2(n) : kind === "bin" ? d.cells * k.cap : app ? (d.cap || n) : n;
+    // (a bin's cap: the run's, or its kernel's; in mg_n.y)
+    const binCap = kind === "bin" ? (d.cap || k.cap) : 0;
+    // (a bin packed: its bins one after another, from starts, n in all)
+    const packed = kind === "bin" && !!d.starts;
+    const count = kind === "scan" ? n + 1 : kind === "order" ? pow2(n) : kind === "bin" ? (packed ? n : d.cells * binCap) : app ? (d.cap || n) : n;
     // (buffers kept made first: making one submits what is encoded, and
     // this run's temporary buffers with it)
     const res = kind === "order" ? keep(d.out, k.out, n, null) : null;
@@ -995,9 +1031,9 @@ var<workgroup> mg_tile: array<${k.srcTy}, ${S}>;` + head + `
     }
     // (a kernel's code and pipeline, made once for each kernel (a defined
     // one is the same each run), and a paint's for each format)
-    const store = pt ? pt.format : "";
+    const store = (pt ? pt.format : "") + (packed ? "|packed" : "");
     let made = madeOf.get(k);
-    if (!made || made.store !== store) { const code = kernelWgsl(k, store); made = { code, store, pipe: pipeOf(code, label) }; madeOf.set(k, made); }
+    if (!made || made.store !== store) { const code = kernelWgsl(k, pt ? pt.format : "", packed); made = { code, store, pipe: pipeOf(code, label) }; madeOf.set(k, made); }
     const code = made.code, pipe = made.pipe, entries = ins.map((b, j) => ({ binding: j, resource: { buffer: b } }));
     if (pt) entries.push({ binding: ins.length + 4, resource: pt.createView({ baseMipLevel: 0, mipLevelCount: 1 }) });
     else if (outs.length) outBufs.forEach((b, j) => entries.push({ binding: ins.length + 4 + j, resource: { buffer: b } }));
@@ -1017,14 +1053,21 @@ var<workgroup> mg_tile: array<${k.srcTy}, ${S}>;` + head + `
     if (cb) {
       // (the count read on the GPU: the workgroups, and mg_n, from it)
       args = temp(16, GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_SRC);
-      const nb = temp(16, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
+      const nb = buffer(new Uint32Array([0, binCap, 0, 0]), GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
+      ubs.push(nb);
       dispatch(label, pipeOf(PREP_RUN, "count"), [{ binding: 0, resource: { buffer: cb.buf } }, { binding: 1, resource: { buffer: args } },
         { binding: 2, resource: { buffer: meta(cnt.at || 0, n, k.per || S, device.limits.maxComputeWorkgroupsPerDimension) } }], 1, 1);
       encoder().copyBufferToBuffer(args, 12, nb, 0, 4);
       if (code.includes("var<uniform> mg_n")) entries.push({ binding: ins.length + 2, resource: { buffer: nb } });
-    } else if (code.includes("var<uniform> mg_n")) entries.push({ binding: ins.length + 2, resource: { buffer: meta(n) } });
+    } else if (code.includes("var<uniform> mg_n")) entries.push({ binding: ins.length + 2, resource: { buffer: meta(n, binCap) } });
     if (counts) {
       encoder().clearBuffer(counts);
+      if (packed) {
+        const sb = bufs.get(d.starts);
+        if (!sb) throw new Error("scene.run: no buffer " + d.starts + " (a bin's starts)");
+        if (sb.layout.k !== "i") throw new Error("scene.run: buffer " + d.starts + " (a bin's starts) holds " + sb.sig + ", not i32s");
+        entries.push({ binding: ins.length + 4, resource: { buffer: sb.buf } });
+      }
       entries.push({ binding: ins.length + 3, resource: { buffer: counts } });
     }
     const threads = kind === "tiled" ? Math.max(n, 0) : kind === "scan" || kind === "order" ? count : n;
@@ -1166,7 +1209,7 @@ var<workgroup> sh: array<vec2u, 256>;
       d.data.forEach((v, i) => packEl(d.layout, v, f32, i32, i * stride, u16));
       keep(d.name, d.layout, n, bytes);
     },
-    run, read, times, copy,
+    run, read, times, copy, warm,
     clear: (d) => { const b = bufs.get(d.name); if (!b) throw new Error("scene.clear: no buffer " + d.name); encoder().clearBuffer(b.buf); },
     mesh: (d) => {
       flush();
@@ -1591,7 +1634,7 @@ milang.on("scene.buffer", (d) => { const s = open(d); later(s, () => s.gfx.buffe
 // (kernels defined: by name, run by it, in turn with the runs (a name
 // defined again holds for the runs after); on WebGL2 kept too, its runs
 // failing as any run there does)
-milang.on("scene.define", (d) => { const s = open(d); later(s, () => { s.defs.set(d.name, d.kernel); }); });
+milang.on("scene.define", (d) => { const s = open(d); later(s, () => { s.defs.set(d.name, d.kernel); if (s.gfx.warm) s.gfx.warm(d.kernel); }); });
 milang.on("scene.run", (d) => {
   const s = open(d);
   later(s, () => {
