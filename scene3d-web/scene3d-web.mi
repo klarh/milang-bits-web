@@ -25,7 +25,7 @@ _page = import' "scene.h" (())
 {shader; frame; camera; orthographic; light; defaultLight; lights; sunLight; pointLight; fog; noFog; item; at; turned; scaled; scaled3; colored; coloredA; unlit \
 ; surface; shaded; lit; ops; vertexIn; vertex; instances; meshOf; box; sphere; torus; grid; kernel; reduce \
 ; open; mesh; draw; skip; drawing; frames; stopFrames; pointer; buffer; run; define; read; isData; isReady; isFrame; isPointer \
-; sized; scatter; accumulate; bin; scan; order; tiled; clear; topology; attribute; attributes; culled \
+; sized; scatter; accumulate; bin; scan; order; tiled; shared; clear; topology; attribute; attributes; culled \
 ; update; separate; copy; append; paint; counted \
 ; into; intoAll; depthInto; passes; texture; image; imageWith; post} = scene3d
 

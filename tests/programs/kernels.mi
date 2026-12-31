@@ -39,7 +39,27 @@ ordered key n data = len data == n && (fold (\acc e -> (ok = acc.ok && acc.last 
 -- (n indices, each once: their sums, and sums of squares, as 0 to n - 1's)
 _perm n xs = all (\x -> x >= 0 && x < n) xs && fold (\a x -> a + x) 0 xs == n * (n - 1) / 2 \
   && fold (\a x -> a + x * x) 0 xs == (n - 1) * n * (2 * n - 1) / 6
+-- (shared: a workgroup's sums so far, by doubling steps; its elements
+-- reversed; a record's)
+scLoad i l g b = b.xs i
+scStep r i l g b = if (l >= b.offs r) (b.tile l + b.tile (l - b.offs r)) (b.tile l)
+scOut i l g b = b.tile l
+rvLoad i l g b = b.xs i
+rvStep r i l g b = b.tile l
+rvOut i l g b = b.tile (7 - l) * 10 + g
+prT = sh.struct "Pr" [sh.field "a" sh.f32, sh.field "k" sh.i32]
+prLoad i l g b = (a = float (b.xs i) * 0.5; k = l)
+prStep r i l g b = b.tile l
+prOut i l g b = (b.tile ((l + 1) % 8)).a + float (b.tile ((l + 1) % 8)).k
+_scanIn xs size = _l.flatMap (\g -> _sumsSo (_l.take size (_l.drop (g * size) xs)) 0) (range 0 ((len xs + size - 1) / size))
+_sumsSo xs acc = xs ->
+  [] = []
+  [x, ...rest] = Cons (acc + x) (_sumsSo rest (acc + x))
 verdict name data = name ->
+  "scanned" = data == _scanIn (range 0 20) 8
+  "scanned12" = _l.take 12 data == _scanIn (range 0 12) 8
+  "reversed" = data == concat (map (\k -> (7 - k) * 10) (range 0 8)) (map (\k -> (15 - k) * 10 + 1) (range 0 8))
+  "recs" = data == map (\i -> if (i % 8 == 7) (float (i - 7) * 0.5) (if (i + 1 >= 12) 0.0 (float (i + 1) * 0.5 + float ((i + 1) % 8)))) (range 0 12)
   "dst" = data == [0.0, 0.0, 0.0, 0.0, 0.0, 9.0, 7.0, 0.0, 3.0, 1.0]
   "hist" = data == [3, 3, 2, 2]
   "top" = data == [100]
@@ -97,6 +117,17 @@ main world =
   _ = scene.read world "s" "bstarts"
   _ = scene.run world "s" (scene.bin 1 [] binned) (from = (); out = "packed"; counts = "pcounts"; n = 10; cells = 3; starts = "bstarts")
   _ = scene.read world "s" "packed"
+  _ = scene.buffer world "s" "xs" sh.i32 (range 0 20)
+  _ = scene.buffer world "s" "offs" sh.i32 [1, 2, 4]
+  _ = scene.buffer world "s" "twelve" sh.i32 [12]
+  _ = scene.run world "s" (scene.shared (size = 8; tile = sh.i32; rounds = 3) [sh.field "xs" sh.i32, sh.field "offs" sh.i32] scLoad scStep scOut) (from = (xs = "xs"; offs = "offs"); out = "scanned"; n = 20)
+  _ = scene.read world "s" "scanned"
+  _ = scene.run world "s" (scene.shared (size = 8; tile = sh.i32; rounds = 3) [sh.field "xs" sh.i32, sh.field "offs" sh.i32] scLoad scStep scOut) (from = (xs = "xs"; offs = "offs"); out = "scanned12"; n = 20; count = (buffer = "twelve"; at = 0))
+  _ = scene.read world "s" "scanned12"
+  _ = scene.run world "s" (scene.shared (size = 8; tile = sh.i32; rounds = 0) [sh.field "xs" sh.i32, sh.field "offs" sh.i32] rvLoad rvStep rvOut) (from = (xs = "xs"; offs = "offs"); out = "reversed"; n = 16)
+  _ = scene.read world "s" "reversed"
+  _ = scene.run world "s" (scene.shared (size = 8; tile = prT; rounds = 1) [sh.field "xs" sh.i32, sh.field "offs" sh.i32] prLoad prStep prOut) (from = (xs = "xs"; offs = "offs"); out = "recs"; n = 12)
+  _ = scene.read world "s" "recs"
   _ = scene.run world "s" (scene.scan [] plus) (from = (); out = "small"; n = 5)
   _ = scene.read world "s" "small"
   _ = scene.run world "s" (scene.scan [] ones) (from = (); out = "big"; n = 100000)

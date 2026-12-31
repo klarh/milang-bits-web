@@ -184,7 +184,7 @@ CASES = [
     dict(name='kernels-webgpu', file='tests/programs/kernels.mi', threads=['none'], gpu=True, skip='ready:none',
          steps=['(document.getElementById("log")?.textContent ?? "").includes("renamed=") || (document.getElementById("ready")?.textContent ?? "").startsWith("ready:none")'],
          final='document.getElementById("ready").textContent + "|" + document.getElementById("log").textContent',
-         want='ready:webgpu:|dst=ok|hist=ok|top=ok|counts=ok|slots=ok|gcounts=ok|ccounts=ok|cslots=ok|bstarts=ok|packed=ok|small=ok|big=ok|half=ok|ou=ok|oi=ok|of=ok|pairs=ok|twice=ok|named=ok|renamed=ok|'),
+         want='ready:webgpu:|dst=ok|hist=ok|top=ok|counts=ok|slots=ok|gcounts=ok|ccounts=ok|cslots=ok|bstarts=ok|packed=ok|scanned=ok|scanned12=ok|reversed=ok|recs=ok|small=ok|big=ok|half=ok|ou=ok|oi=ok|of=ok|pairs=ok|twice=ok|named=ok|renamed=ok|'),
     dict(name='instanced-webgpu', file='tests/programs/instanced.mi', threads=['none'], gpu=True, skip='ready:none',
          steps=['(document.getElementById("log")?.textContent ?? "").startsWith("ready:")', scene_px_is(42, 50, '255,0,0,255'),
                 scene_px_is(158, 50, '255,0,0,255'), scene_px_is(100, 50, '0,0,0,255'), scene_px_is(100, 20, '0,255,0,255'),
