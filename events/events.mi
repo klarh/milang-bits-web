@@ -1,30 +1,50 @@
--- events: DOM events as messages to the program (--target web)
---
---   events = import "events/events.mi"
---   <button data-on-click="inc">+</button>      -- (html: on "click" "inc")
---   ... world.page.recv / page.serve / loom: (kind = "event"; data = (type =
---       "click"; name = "inc"; id; value; key; form))
---
--- An element with data-on-EVENT="name" sends its EVENTs (click, dblclick,
--- input, change, submit, keydown, keyup, focusin, focusout) with that
--- name, wherever on the page it is and whenever it was put there. listen
--- adds others: any event, on elements a CSS selector matches, or on the
--- window or the document (resize, global keys):
---
---   _ = events.listen world (target = "window"; event = "resize"; name = "resized")
---   _ = events.listen world (target = "document"; event = "keydown"; name = "key")
---
--- data: type, the event's; name; id, the element's (or ""); value, an
--- input's (a checkbox's "true" or "false"); key, a key event's; form, on
--- a submit, the form's fields as a record (the page is not reloaded).
+module :? """
+  DOM events as messages to the program (`--target web`): an element's
+  attribute `data-on-EVENT="name"` sends its events, and `listen` adds
+  others, on elements a CSS selector matches, the window or the document.
+
+  An element with `data-on-EVENT="name"` (html's `on "click" "inc"`) sends
+  its `EVENT`s (`click`, `dblclick`, `input`, `change`, `submit`,
+  `keydown`, `keyup`, `focusin`, `focusout`) with that name, wherever on
+  the page it is and whenever it was put there. Importing the module puts
+  the page's side in; each event arrives (to `world.page.recv`,
+  `world.page.serve` or loom) as
+
+      (kind = "event"; data = (type; name; id; value; key; form))
+
+  - `type`: the event's type (`"click"`);
+  - `name`: the name it was given;
+  - `id`: the element's id (or `""`);
+  - `value`: an input's value (a checkbox's or radio button's `"true"` or
+    `"false"`; `""` for other elements);
+  - `key`: a key event's key (`""` for others);
+  - `form`: on a `submit`, the form's fields as a record (the page is not
+    reloaded).
+
+  ```milang
+  events = import "events/events.mi"
+  -- <button data-on-click="inc">+</button>
+  _ = events.listen world (target = "window"; event = "resize"; name = "resized")
+  _ = events.listen world (target = "document"; event = "keydown"; name = "key")
+  ```
+  """
 
 _page = import' "events.h" (())
 
--- | Whether a page message is an event (kind "event")
+isEvent :? "Whether a page message is an event (kind `\"event\"`)."
 isEvent msg = msg.kind == "event"
 
--- | Send EVENT on target (a CSS selector, "window" or "document") as name
+listen :? (
+  summary = "Send an event of the page's as messages named `spec.name` from now on: any event type, on the elements a CSS selector matches (or inside them), or on the window or the document (`resize`, keys anywhere)."
+  params = (
+    world = "The program's world (sends with `world.page.send`)."
+    spec = "`target` (a CSS selector, `\"window\"` or `\"document\"`), `event` (the event's type) and `name`."
+  )
+)
 listen world spec = world.page.send (kind = "events.listen"; data = (target = spec.target; event = spec.event; name = spec.name))
 
--- | Stop what listen started
+unlisten :? (
+  summary = "Stop what `listen` started for the same `target`, `event` and `name`."
+  params = (world = "The program's world (sends with `world.page.send`)."; spec = "The record given to `listen`.")
+)
 unlisten world spec = world.page.send (kind = "events.unlisten"; data = (target = spec.target; event = spec.event; name = spec.name))

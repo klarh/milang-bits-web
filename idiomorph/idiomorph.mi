@@ -1,15 +1,31 @@
--- idiomorph: update part of the page by morphing it (--target web)
---
---   idiomorph = import "idiomorph/idiomorph.mi"
---   _ = idiomorph.morph world (id = "app"; html = view model)
---
--- As world.page.set, but only what differs from what is there changes
--- (idiomorph, https://github.com/bigskysoftware/idiomorph, vendored: 0BSD),
--- so re-rendering a whole view on each keystroke keeps the focused input's
--- focus, caret and value, and the page's scroll. Elements are matched by
--- id first, so give the ones that matter ids. Ok, or Err with no page.
+module :? """
+  Update part of the page by morphing it (`--target web`): as
+  `world.page.set`, but only what differs from what is there changes.
+
+  Morphing uses [idiomorph](https://github.com/bigskysoftware/idiomorph)
+  (vendored, 0BSD), so re-rendering a whole view on each keystroke keeps
+  the focused input's focus, caret and value, and the page's scroll.
+  Elements are matched by id first, so give the ones that matter ids.
+
+      idiomorph = import "idiomorph/idiomorph.mi"
+      _ = idiomorph.morph world (id = "app"; html = view model)
+
+  `morph` takes the same arguments as `world.page.set`, so it can be
+  loom's or knot's `render`.
+  """
 
 _page = import' "idiomorph.h" ((page = ["vendor/idiomorph.js", "idiomorph-morph.page.js"]))
 
--- | The element id's contents become html, morphed
+morph :? (
+  summary = """
+    Make the contents of the element `spec.id` the HTML `spec.html`, by
+    morphing: only what differs changes. The element is made, at the end
+    of `milang-page` (or the body), when there is none. The focused input
+    keeps what is typed in it while the view only gives back a value typed
+    there; a value the view sets that was not typed (clearing it after a
+    submit) is put in.
+    """
+  params = (world = "The program's world (sends with `world.page.send`)."; spec = "`id`, the element's id, and `html`, its new contents.")
+  returns = "What `world.page.send` gives: `Ok`, or `Err` when there is no page."
+)
 morph world spec = world.page.send (kind = "idiomorph.morph"; data = (id = spec.id; html = spec.html))

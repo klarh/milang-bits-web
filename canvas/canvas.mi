@@ -1,117 +1,201 @@
--- canvas: 2-D drawing as values (--target web)
---
---   canvas = import "canvas/canvas.mi"
---   main world =
---     _ = canvas.open world (id = "c"; width = 320; height = 200)
---     _ = canvas.draw world "c" [canvas.clear "#112",
---       canvas.fill "#fc4" (canvas.circle 160.0 100.0 20.0),
---       canvas.text "#fff" 10.0 16.0 "hello"]
---     ...
---
--- A frame's drawing is a list of operations, drawn in order on a canvas
--- the page makes (open): fill and stroke a shape (rect, roundRect,
--- circle, ellipse, arc, line, poly), text, image (by URL; drawn once it
--- has loaded), clear; and groups of them translated, rotated, scaled,
--- faded (alpha), blended (blend "lighter", "multiply", "destination-out"
--- ...: the canvas's composite operations), clipped to a shape, or with a
--- shadow. Paints are colours (CSS: "#fc4", "rgba(0,0,0,0.5)") or
--- gradients, linear and radial, of stops. Coordinates are the canvas's
--- own (its width and height), however large it is on the screen.
---
--- Input comes as page messages, to page.serve, loom or a mailbox:
---
---   frames world id name: a (kind = "frame"; data = (name; t; dt)) before
---   each repaint, t and dt in seconds; the next comes only after the
---   program has drawn (or skipped), so a slow program gets fewer frames.
---   pointer world id name: (kind = "pointer"; data = (name; type; x; y;
---   buttons; pointerId)), type "pointerdown", "pointermove" (one a
---   repaint), "pointerup" or "pointercancel"; x and y in the canvas's
---   units. Mouse, pen and touch alike.
---
--- Keys: see the keys package.
+module :? """
+  2-D drawing as values (`--target web`): a frame is a list of
+  operations, drawn in order on a canvas the page makes.
+
+  ```milang
+  canvas = import "canvas/canvas.mi"
+  main world =
+    _ = canvas.open world (id = "c"; width = 320; height = 200)
+    _ = canvas.draw world "c" [canvas.clear "#112",
+      canvas.fill "#fc4" (canvas.circle 160.0 100.0 20.0),
+      canvas.text "#fff" 10.0 16.0 "hello"]
+    ...
+  ```
+
+  `open` makes the canvas. A frame's drawing (`draw`) is a list of
+  operations (`CanvasOp`):
+
+  - `fill` and `stroke` a shape (`rect`, `roundRect`, `circle`,
+    `ellipse`, `arc`, `line`, `poly`, `polyline`), `text`, `image` (by
+    URL, drawn once it has loaded), `clear`;
+  - and groups of them (`group`) moved (`translate`), turned (`rotate`),
+    scaled (`scale`), faded (`alpha`), blended (`blend` `"lighter"`,
+    `"multiply"`, `"destination-out"`, ...: the canvas's composite
+    operations), clipped to a shape (`clip`), or with a `shadow`.
+
+  Paints are colors (CSS: `"#fc4"`, `"rgba(0,0,0,0.5)"`, or `rgba`) or
+  gradients (`linear`, `radial`) of stops (`stop`). Coordinates are the
+  canvas's own (its width and height), however large it is on the screen;
+  the canvas is drawn at the screen's pixel density. Angles are in
+  radians.
+
+  Input comes as page messages, to `world.page.serve`, loom or a mailbox:
+
+  - `frames`: a `(kind = "frame"; data = (name; t; dt))` message before
+    each repaint, `t` and `dt` in seconds; the next comes only after the
+    program has drawn (or skipped), so a slow program gets fewer frames,
+    not a queue of them.
+  - `pointer`: `(kind = "pointer"; data = (name; type; x; y; buttons;
+    pointerId))`, `type` `"pointerdown"`, `"pointermove"` (at most one a
+    repaint), `"pointerup"` or `"pointercancel"`; `x` and `y` in the
+    canvas's units. Mouse, pen and touch alike.
+
+  For keys, see the keys package.
+  """
 
 _page = import' "canvas.h" (())
 
 -- ── Operations ──────────────────────────────────────────────────
 
+CanvasOp :? """
+  An operation of a frame's drawing (made with the functions below):
+
+  - `Clear color`: the whole canvas in a CSS color (`""`: transparent).
+  - `Fill paint shape`, `Stroke paint width shape`: a shape filled, or
+    its outline `width` wide (round caps and joins).
+  - `Text paint font align x y text`: text at `x y` (`y` its middle),
+    `font` and `align` as CSS and the canvas take them.
+  - `Image src x y w h`: the image at the URL `src` in the rectangle.
+  - `Group ops`: operations as one.
+  - `Translate x y ops`, `Rotate angle ops`, `Scale sx sy ops`: `ops`
+    moved, turned (radians, about `0 0`) or scaled.
+  - `Alpha alpha ops`: `ops` faded (their alpha times this one, 0 to 1).
+  - `Blend mode ops`: `ops` laid over what is there by a composite
+    operation (`"lighter"`, `"multiply"`, ...).
+  - `Clip shape ops`: `ops` drawn only inside `shape`.
+  - `Shadow color blur dx dy ops`: `ops` with a shadow of a CSS color,
+    blurred by `blur`, offset by `dx dy`.
+  """
 CanvasOp = {Clear color; Fill paint shape; Stroke paint width shape; Text paint font align x y text \
   ; Image src x y w h; Group ops; Translate x y ops; Rotate angle ops; Scale sx sy ops \
   ; Alpha alpha ops; Blend mode ops; Clip shape ops; Shadow color blur dx dy ops}
+CanvasShape :? """
+  A shape, to fill, stroke or clip to:
+
+  - `Rect x y w h`: a rectangle from its top left.
+  - `RoundRect x y w h r`: one with corners rounded by `r`.
+  - `Circle x y r`, `Ellipse x y rx ry`: about the center `x y`.
+  - `Arc x y r a0 a1`: part of a circle, from angle `a0` to `a1`
+    (radians, clockwise from the right).
+  - `Line x1 y1 x2 y2`: a line.
+  - `Poly closed points`: lines through `points`, a flat list `[x0, y0,
+    x1, y1, ...]`; closed back to the first when `closed`.
+  """
 CanvasShape = {Rect x y w h; RoundRect x y w h r; Circle x y r; Ellipse x y rx ry; Arc x y r a0 a1 \
   ; Line x1 y1 x2 y2; Poly closed points}
+CanvasPaint :? """
+  What fills or strokes a shape, or colors text:
+
+  - `Color css`: a CSS color.
+  - `Linear x0 y0 x1 y1 stops`: a gradient from `x0 y0` to `x1 y1`.
+  - `Radial x0 y0 r0 x1 y1 r1 stops`: a gradient between two circles.
+  """
 CanvasPaint = {Color css; Linear x0 y0 x1 y1 stops; Radial x0 y0 r0 x1 y1 r1 stops}
+CanvasStop :? "A gradient's stop, `Stop at color`: a CSS color at `at`, from 0 (the gradient's start) to 1 (its end)."
 CanvasStop = {Stop at color}
 
--- | The whole canvas in a colour ("" makes it transparent)
+clear :? "The whole canvas in a CSS color (`\"\"` makes it transparent), whatever the transforms around it."
 clear color = Clear color
--- | A shape filled with a colour (or, fillWith, a paint)
+fill :? "A shape filled with a CSS color."
 fill color shape = Fill (Color color) shape
+fillWith :? "A shape filled with a paint (`CanvasPaint`: a gradient, say)."
 fillWith paint shape = Fill paint shape
--- | A shape's outline, width wide
+stroke :? "A shape's outline in a CSS color, `width` wide (in the canvas's units)."
 stroke color width shape = Stroke (Color color) width shape
+strokeWith :? "A shape's outline in a paint (`CanvasPaint`), `width` wide."
 strokeWith paint width shape = Stroke paint width shape
--- | Text at x y (y its middle), 16px sans-serif from its left
+text :? "Text `s` in a CSS color at `x y` (`y` its middle, `x` its left), in 16px sans-serif."
 text color x y s = Text (Color color) "16px sans-serif" "left" x y s
--- | Text with options: font (CSS: "bold 24px serif"), color, align
--- ("left", "center", "right")
+textWith :? (
+  summary = "Text `s` at `x y` (`y` its middle), with options."
+  params = (
+    o = "`font` (CSS: `\"bold 24px serif\"`; 16px sans-serif unless given), `color` (`\"#fff\"` unless given) and `align` (`\"left\"` unless given, `\"center\"` or `\"right\"`: which part of the text is at `x`)."
+    x = "Where the text is across."
+    y = "Where its middle is, down."
+    s = "The text."
+  )
+)
 textWith o x y s = Text (Color (default "#fff" (getField o "color"))) (default "16px sans-serif" (getField o "font")) \
   (default "left" (getField o "align")) x y s
--- | An image, by URL, in the rectangle x y w h
+image :? "The image at the URL `src`, in the rectangle `x y w h`; until it has loaded, nothing is drawn (the next frame draws it)."
 image src x y w h = Image src x y w h
 
--- | Operations as one; moved, turned (radians, about 0 0), scaled, faded,
--- blended, clipped, or shadowed
+group :? "Operations as one."
 group ops = Group ops
+translate :? "Operations moved by `x y`."
 translate x y ops = Translate x y ops
+rotate :? "Operations turned by `angle` (radians, clockwise on the screen) about `0 0`: `translate` them first to turn them about another point."
 rotate angle ops = Rotate angle ops
+scale :? "Operations scaled by `sx` across and `sy` down, about `0 0`."
 scale sx sy ops = Scale sx sy ops
+alpha :? "Operations faded: their alpha times `a` (0 to 1)."
 alpha a ops = Alpha a ops
+blend :? "Operations laid over what is there by a composite operation, `mode` (the canvas's: `\"lighter\"`, `\"multiply\"`, `\"destination-out\"`, ...)."
 blend mode ops = Blend mode ops
+clip :? "Operations drawn only inside a shape."
 clip shape ops = Clip shape ops
+shadow :? "Operations with a shadow of a CSS color, blurred by `blur`, right under them (`Shadow` offsets it)."
 shadow color blur ops = Shadow color blur 0.0 0.0 ops
 
--- | Shapes
+rect :? "A rectangle, `w` by `h`, its top left at `x y`."
 rect x y w h = Rect x y w h
+roundRect :? "A rectangle, `w` by `h`, its top left at `x y`, its corners rounded by `r`."
 roundRect x y w h r = RoundRect x y w h r
+circle :? "A circle of radius `r` about `x y`."
 circle x y r = Circle x y r
+ellipse :? "An ellipse about `x y`, of radii `rx` across and `ry` down."
 ellipse x y rx ry = Ellipse x y rx ry
+arc :? "Part of a circle of radius `r` about `x y`, from angle `a0` to `a1` (radians, clockwise from the right)."
 arc x y r a0 a1 = Arc x y r a0 a1
+line :? "A line from `x1 y1` to `x2 y2` (to stroke)."
 line x1 y1 x2 y2 = Line x1 y1 x2 y2
--- | A polygon (closed) or polyline (not) through [x0, y0, x1, y1, ...]
+poly :? "A polygon through `points`, a flat list `[x0, y0, x1, y1, ...]`, closed back to the first."
 poly points = Poly True points
+polyline :? "Lines through `points`, a flat list `[x0, y0, x1, y1, ...]`, not closed."
 polyline points = Poly False points
 
--- | Gradients: from x0 y0 to x1 y1; between circles; their stops, at 0 to 1
+linear :? "A gradient from `x0 y0` to `x1 y1`, of `stops` (`stop`), for `fillWith` and `strokeWith`."
 linear x0 y0 x1 y1 stops = Linear x0 y0 x1 y1 stops
+radial :? "A gradient between two circles, of radius `r0` about `x0 y0` and `r1` about `x1 y1`, of `stops` (`stop`)."
 radial x0 y0 r0 x1 y1 r1 stops = Radial x0 y0 r0 x1 y1 r1 stops
+stop :? "A gradient's stop: a CSS color at `at`, from 0 (the gradient's start) to 1 (its end)."
 stop at color = Stop at color
--- | A colour as CSS, from 0-255 red, green, blue and 0-1 alpha
+rgba :? "A CSS color from red, green and blue (0 to 255) and alpha (0 to 1): `rgba 255 204 64 0.5` is `\"rgba(255,204,64,0.5)\"`."
 rgba r g b a = "rgba(" + toString r + "," + toString g + "," + toString b + "," + toString a + ")"
 
 -- ── The page ────────────────────────────────────────────────────
 
--- | The canvas id, width x height in its own units, made in the element
--- parent (milang-page, or the body, unless given); fit "contain" (unless
--- "none") scales it to fit the page; background, a CSS colour behind it
+open :? (
+  summary = "Make the canvas (or change one made already): its size in its own units, where it is, and how it fits the page."
+  params = (
+    world = "The program's world (sends with `world.page.send`)."
+    spec = "`id`, the canvas's id (an element of that id is used if there is one); `width` and `height`, in its own units; `parent`, the id of the element it goes in (`milang-page`, or the body, unless given); `fit`, `\"contain\"` (unless given: scaled, keeping its shape, to its parent's width and the window's height) or `\"none\"` (`width` by `height` CSS pixels); `background`, a CSS color behind it."
+  )
+)
 open world spec = world.page.send (kind = "canvas.open"; data = (id = spec.id; width = spec.width; height = spec.height \
   ; parent = default "" (getField spec "parent"); fit = default "contain" (getField spec "fit") \
   ; background = default "" (getField spec "background")))
 
--- | A frame: the operations, drawn from scratch
+draw :? (
+  summary = "Draw a frame on the canvas `id`: the operations, in order, over what it shows (start with `clear` to draw from scratch). The next `\"frame\"` message comes after it."
+  params = (world = "The program's world (sends with `world.page.send`)."; id = "The canvas's id."; ops = "The operations (`CanvasOp`).")
+)
 draw world id ops = world.page.send (kind = "canvas.draw"; data = (id = id; ops = ops))
--- | No drawing this frame (the next frame message comes)
+skip :? "No drawing this frame on the canvas `id`: the next `\"frame\"` message comes."
 skip world id = world.page.send (kind = "canvas.skip"; data = (id = id))
--- | An effect drawing ops (for loom's update)
+drawing :? "An effect drawing the operations `ops` on the canvas `id`, for loom's `update` (it gives no message)."
 drawing id ops w =
   _ = draw w id ops
   Nothing
 
--- | Frame messages, name, from now on (frames), or no more (stopFrames)
+frames :? "From now on, a `\"frame\"` message named `name`, `(name; t; dt)` in seconds, before each repaint of the canvas `id`; each after the program has drawn (or skipped) the last."
 frames world id name = world.page.send (kind = "canvas.frames"; data = (id = id; name = name; on = True))
+stopFrames :? "No more `\"frame\"` messages for the canvas `id`."
 stopFrames world id = world.page.send (kind = "canvas.frames"; data = (id = id; name = ""; on = False))
--- | Pointer messages, name, from the canvas
+pointer :? "From now on, pointer events on the canvas `id` as `\"pointer\"` messages named `name`: `(name; type; x; y; buttons; pointerId)`, `x` and `y` in the canvas's units, moves at most one a repaint."
 pointer world id name = world.page.send (kind = "canvas.pointer"; data = (id = id; name = name))
 
--- | Whether a message is a frame's, or a pointer's
+isFrame :? "Whether a page message is a frame's (kind `\"frame\"`)."
 isFrame msg = msg.kind == "frame"
+isPointer :? "Whether a page message is a pointer's (kind `\"pointer\"`)."
 isPointer msg = msg.kind == "pointer"

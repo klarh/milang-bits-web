@@ -1,22 +1,32 @@
--- mailbox: one place for everything a page program waits on (--target web,
--- --threads async or workers)
---
---   mailbox = import "mailbox/mailbox.mi"
---   main world =
---     mb = mailbox.open world             -- the page's messages come in here
---     _ = mailbox.every mb 1.0 (tick = 1)  -- and these, each second
---     _ = mailbox.spawn mb load           -- and load's message, when it is done
---     loop mb 0
---   loop mb n = (mailbox.next mb) -> ...  -- whichever comes first
---
--- A program's loop waits on one thing, mailbox.next, and gets the page's
--- messages (kind; data), its timers' and its tasks' in the order they
--- come: so it can wait for a click, a tick and a fetch at once without a
--- select. Messages are any values; the page's are (kind; data).
---
--- Timers and tasks last as long as the program (nothing stops a task).
+module :? """
+  One place for everything a page program waits on (`--target web`, with
+  `--threads async` or `workers`): the page's messages, timers and tasks'
+  results, taken in the order they come.
 
--- | The mailbox: the page's messages come into it from now on
+  A program's loop waits on one thing, `next`, and gets the page's
+  messages, its timers' (`every`, `after`), its tasks' (`spawn`) and its
+  own (`post`) as they come, so it can wait for a click, a tick and a
+  fetch at once without a select. Messages are any values; the page's are
+  `(kind; data)` records.
+
+  ```milang
+  mailbox = import "mailbox/mailbox.mi"
+  main world =
+    mb = mailbox.open world             -- the page's messages come in here
+    _ = mailbox.every mb 1.0 (tick = 1)  -- and these, each second
+    _ = mailbox.spawn mb load           -- and load's message, when it is done
+    loop mb 0
+  loop mb n = (mailbox.next mb) -> ...  -- whichever comes first
+  ```
+
+  Timers and tasks last as long as the program: nothing stops them.
+  """
+
+open :? (
+  summary = "A mailbox: from now on the page's messages come into it (a task forwards them)."
+  params = (world = "The program's world: its `world.task` and `world.page.recv`.")
+  returns = "The mailbox, a record `(world; channel)`, for the other functions; `mb.world` is the world it was opened with."
+)
 open world =
   ch = world.task.channel 0
   _ = world.task.spawn (_forward ch)
@@ -28,26 +38,35 @@ _forward ch w = (w.page.recv (-1)) ->
     _forward ch w
   Nothing = _forward ch w
 
--- | The next message, waiting for one
+next :? "The next message in the mailbox `mb`, waiting until one comes."
 next mb = (mb.world.task.recv mb.channel) ->
   Just {val} = val
   Nothing = next mb
 
--- | Put a message in the mailbox
+post :? "Put a message, `msg` (any value), in the mailbox `mb`."
 post mb msg = mb.world.task.send mb.channel msg
 
--- | msg, every secs seconds
+every :? (
+  summary = "Put a message in the mailbox every so often, from a task of its own, for as long as the program runs."
+  params = (mb = "The mailbox."; secs = "The seconds between messages, the first after one such wait."; msg = "The message.")
+)
 every mb secs msg = mb.world.task.spawn (_every mb.channel secs msg)
 _every ch secs msg w =
   _ = w.time.sleep secs
   _ = w.task.send ch msg
   _every ch secs msg w
 
--- | msg, once, after secs seconds
+after :? (
+  summary = "Put a message in the mailbox once, after a wait (from a task of its own)."
+  params = (mb = "The mailbox."; secs = "The seconds to wait."; msg = "The message.")
+)
 after mb secs msg = mb.world.task.spawn (_after mb.channel secs msg)
 _after ch secs msg w =
   _ = w.time.sleep secs
   w.task.send ch msg
 
--- | Run f (\w -> msg) as a task: its message, when it is done
+spawn :? (
+  summary = "Run a function of the world as a task: what it gives is put in the mailbox when it is done (a fetch, say)."
+  params = (mb = "The mailbox."; f = "A function of the task's world, `\\w -> msg`, giving the message.")
+)
 spawn mb f = mb.world.task.spawn (\w -> w.task.send mb.channel (f w))
