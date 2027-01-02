@@ -1,39 +1,57 @@
--- loom: a page as a model, an update and a view (--target web)
---
---   loom = import "loom/loom.mi"
---   update model msg = msg.data.name ->
---     "inc" = loom.pure (model + 1)
---     "dec" = loom.pure (model - 1)
---     _ = loom.pure model
---   view model = "<button data-on-click=\"inc\">+</button> " + toString model
---   main world = loom.run world (init = loom.pure 0; update = update; view = view)
---
--- The page shows view model (in the element target, "app" unless given);
--- each message from the page (an event: see the events package) makes the
--- next model, update model msg, and the page shows it. update gives
--- (model; effects), loom.pure m having none: an effect is a function of
--- the world, \w -> Maybe msg, its message (if any) the next update's.
---
---   load = \w -> (w.fetch (url = "data.json")) -> Ok {value} = Just (loaded = value.body); _ = Nothing
---   update model msg = ... loom.withEffects model [load]
---
--- loom.run runs a message's effects when its update is done, before the
--- next message: as page.serve, it needs no threads (but an effect that
--- waits, fetch, does). loom.runTasks runs each effect as a task, and its
--- message comes when it is done, the page going on meanwhile; it needs
--- --threads async or workers.
---
--- Options: target, the element's id ("app"); render world (id; html), how
--- the view gets to the page (world.page.set; idiomorph.morph keeps inputs'
--- focus and value as the view changes). It ends as the program does:
--- world.process.exit, from an effect.
+module :? """
+  A page as a model, an update and a view, after the Elm architecture
+  (`--target web`).
+
+  The page shows `view model` (HTML, in the element `target`: `"app"`
+  unless given). Each message from the page (an event: see the events
+  package) makes the next model, `update model msg`, and the page shows
+  it. `update` gives a record `(model; effects)`: `pure` makes one with no
+  effects, `withEffects` one with some. An effect is a function of the
+  world, `\w -> Maybe msg`; its message, if it gives one, goes to the
+  next `update`.
+
+      loom = import "loom/loom.mi"
+      update model msg = msg.data.name ->
+        "inc" = loom.pure (model + 1)
+        "dec" = loom.pure (model - 1)
+        _ = loom.pure model
+      view model = "<button data-on-click='inc'>+</button> " + toString model
+      main world = loom.run world (init = loom.pure 0; update = update; view = view)
+
+  An effect that loads data:
+
+      load w = (w.fetch (url = "data.json")) ->
+        Ok {value} = Just (loaded = value.body)
+        _ = Nothing
+      update model msg = ... loom.withEffects model [load]
+
+  `run` runs a message's effects when its update is done, before the next
+  message: like `world.page.serve`, it needs no threads (but an effect
+  that waits, a fetch, does). `runTasks` runs each effect as a task, and
+  its message comes when it is done, the page going on meanwhile; it needs
+  `--threads async` or `workers`.
+
+  Options, beside `init`, `update` and `view`:
+
+  - `target`: the id of the element the view goes in (`"app"`);
+  - `render`: how the view gets to the page, a function `render world
+    (id; html)` (`world.page.set` unless given; `idiomorph.morph` keeps
+    inputs' focus and value as the view changes).
+
+  A page runs until the program ends: `world.process.exit`, from an
+  effect.
+  """
 
 _page = import' "loom.h" (())
 
--- | An update with no effects
+pure :? "What `update` gives for a new model with no effects: `(model = model; effects = [])`."
 pure model = (model = model; effects = [])
 
--- | An update with effects (\w -> Maybe msg each)
+withEffects :? (
+  summary = "What `update` gives for a new model with effects to run."
+  params = (model = "The new model."; effects = "A list of effects, each a function of the world giving `Maybe` a message: `Just msg` for the next `update`, or `Nothing`.")
+  returns = "`(model; effects)`."
+)
 withEffects model effects = (model = model; effects = effects)
 
 _target spec = default "app" (getField spec "target")
@@ -53,7 +71,19 @@ _effects spec world model effects = effects ->
     Just {val} = _effects spec world (_step spec world model val) rest
     _ = _effects spec world model rest
 
--- | Run the page: init (model; effects), update model msg, view model
+run :? (
+  summary = """
+    Run the page: show the first model, run its effects, then for each
+    message from the page (and each effect's message) update the model,
+    show it and run the update's effects, in turn, before the next
+    message. Needs no threads.
+    """
+  params = (
+    world = "The program's world: `world.page` (and whatever the effects use)."
+    spec = "`init` (`(model; effects)`, from `pure` or `withEffects`), `update model msg` (giving the same), `view model` (the model's HTML), and the options `target` and `render` (see above)."
+  )
+  returns = "What `world.page.serve` gives: the program goes on as the page's messages come."
+)
 run world spec =
   i = spec.init
   _ = _show spec world i.model
@@ -75,7 +105,18 @@ _effectTask eff w = (eff w) ->
   Just {val} = w.page.send (kind = "loom.post"; data = (kind = "loom.result"; data = val))
   _ = Ok 0
 
--- | As run, the effects as tasks: the page goes on while they work
+runTasks :? (
+  summary = """
+    As `run`, but each effect runs as a task: its message goes to
+    `update` when it is done, the page going on meanwhile. Needs
+    `--threads async` or `workers`.
+    """
+  params = (
+    world = "The program's world: `world.page` and `world.task` (and whatever the effects use)."
+    spec = "As `run`'s."
+  )
+  returns = "What `world.page.serve` gives."
+)
 runTasks world spec =
   i = spec.init
   _ = _show spec world i.model

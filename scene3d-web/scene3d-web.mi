@@ -1,27 +1,122 @@
--- scene3d-web: scene3d's scenes drawn on a page, with WebGPU where the
--- browser has it and WebGL2 otherwise (--target web)
---
---   scene = import "scene3d-web/scene3d-web.mi"
---   main world =
---     _ = scene.open world (id = "s"; width = 640; height = 360)
---     _ = scene.mesh world "s" "ring" (scene.torus 1.0 0.15 32 12)
---     _ = scene.draw world "s" (scene.frame (scene.camera [0.0, 1.0, 5.0] [0.0, 0.0, 0.0]) \
---       [scene.item "ring" |> scene.colored 1.0 0.8 0.2 |> scene.turned 0.0 0.5 0.0])
---
--- Scenes, meshes, shading, vertex functions, kernels and the messages
--- drawing them are milang-bits' scene3d-core (see there); this package
--- re-exports it, and draws its messages on the page (scene.page.js). The
--- same program draws in a window with milang-bits' scene3d-native.
---
--- On a page, open's scene is a canvas: fit "contain" (or "none"), in the
--- element parent, backend "auto" (WebGPU, else WebGL2), "webgpu" or
--- "webgl2". WebGL2 has no compute and draws an instanced item once.
--- WebGPU uses f16s, subgroups and filtered 32-bit floats where the
--- device has them (a page's ?nofeatures: none, for tests).
--- frames and pointer are as the canvas package's.
+module :? """
+  milang-bits' scene3d-core drawn on a page (`--target web`), with WebGPU
+  where the browser has it and WebGL2 otherwise.
+
+  Scenes, meshes, shading, vertex functions, kernels and the messages that
+  draw them are scene3d-core's: this module re-exports it (each name
+  below says so, and is documented in full with scene3d-core) and draws
+  its messages on the page. The same program draws in a window with
+  milang-bits' scene3d-native: only the import differs.
+
+      scene = import "scene3d-web/scene3d-web.mi"
+      main world =
+        _ = scene.open world (id = "s"; width = 640; height = 360)
+        _ = scene.mesh world "s" "ring" (scene.torus 1.0 0.15 32 12)
+        _ = scene.draw world "s" (scene.frame (scene.camera [0.0, 1.0, 5.0] [0.0, 0.0, 0.0]) \
+          [scene.item "ring" |> scene.colored 1.0 0.8 0.2 |> scene.turned 0.0 0.5 0.0])
+
+  On a page, `open`'s scene is a canvas, and its spec takes:
+
+  - `fit`: `"contain"` (unless given: scaled to fit the page) or `"none"`;
+  - `parent`: the id of the element it goes in (`milang-page`, or the
+    body, unless given);
+  - `backend`: `"auto"` (unless given: WebGPU, else WebGL2), `"webgpu"`
+    or `"webgl2"`.
+
+  WebGL2 has no compute (kernels run on WebGPU only), and draws an
+  instanced item once. WebGPU uses f16s, subgroups and filtered 32-bit
+  floats where the device has them (a page's address with `?nofeatures`:
+  none, for tests). `frames` and `pointer` are as the canvas package's.
+
+  A frame given `blend = "add"` (or `"subtract"`) draws each item added
+  to (taken from) what is there, with no depth test: densities seen
+  through (and see scene3d-core's other blends):
+
+      scene.frame cam glows <- (blend = "add")
+
+  On WebGPU, runs are encoded as they come and submitted together; where
+  the device has timestamps, each is timed under its kernel's label
+  (`labelled`), and `timing` asks for the times.
+  """
 
 _page = import' "scene.h" (())
 {scene3d} = import "../deps.mi"
+shader :? "The shader package, which turns milang functions into GPU code: its types (`shader.f32`, `shader.vec 3`, `shader.struct`, `shader.field`) describe buffers, kernels' inputs and attributes. (scene3d-core's `shader`.)"
+frame :? "What to draw, `frame camera items`: items seen by a camera, with the default light, no fog, on black; change its fields (its `light`, `fog`, clear color and blend) with `<-` or the helpers. (scene3d-core's `frame`.)"
+camera :? "A camera at `eye` looking at `target` (lists of x y z): up y, a 60 degree field of view, seeing from 0.1 to 1000. (scene3d-core's `camera`.)"
+orthographic :? "A camera seeing without perspective, `h` above and below where it looks. (scene3d-core's `orthographic`.)"
+light :? "A frame's light, `light dir color ambient`: shining along `dir`, of a color (r g b), with ambient light from 0 to 1. (scene3d-core's `light`.)"
+defaultLight :? "The light a frame has unless given: white, from above and to one side, ambient 0.3. (scene3d-core's `defaultLight`.)"
+lights :? "A frame lit by one to four lights (`sunLight`, `pointLight`) and an ambient light (0 to 1), instead of its one light. (scene3d-core's `lights`.)"
+sunLight :? "A light from far away, shining along a direction, of a color. (scene3d-core's `sunLight`.)"
+pointLight :? "A light at a place shining every way, of a color, falling off with distance to none at `range` (0: no end). (scene3d-core's `pointLight`.)"
+fog :? "Fog, `fog color near far`: none at `near`, all at `far`. (scene3d-core's `fog`.)"
+noFog :? "No fog: a frame's unless given. (scene3d-core's `noFog`.)"
+item :? "An item of a frame: the mesh named `mesh`, at 0 0 0, not turned, of scale 1, white and lit. (scene3d-core's `item`.)"
+at :? "An item placed at `x y z`. (scene3d-core's `at`.)"
+turned :? "An item turned by `yaw` (about y), `pitch` (about x) and `roll` (about z), in radians. (scene3d-core's `turned`.)"
+scaled :? "An item scaled by `s` every way. (scene3d-core's `scaled`.)"
+scaled3 :? "An item scaled by `sx`, `sy` and `sz`. (scene3d-core's `scaled3`.)"
+colored :? "An item colored `r g b` (0 to 1, times its vertices' colors). (scene3d-core's `colored`.)"
+coloredA :? "An item colored `r g b a` (0 to 1). (scene3d-core's `coloredA`.)"
+unlit :? "An item drawn in its colors as they are, not lit. (scene3d-core's `unlit`.)"
+surface :? "The type of what a shading function is given (`pos`, `normal`, `color`, `eye`, the lights, `frag`, ...), as a shader struct. (scene3d-core's `surface`.)"
+shaded :? "An item whose every pixel is colored by a milang function of what is known there, run on the GPU. (scene3d-core's `shaded`.)"
+lit :? "A color (r g b) lit at a surface point as an unshaded item is: for shading functions. (scene3d-core's `lit`.)"
+ops :? "The operators `+ - * /` of vectors and matrices, for shading, vertex and kernel functions: `{(+); (-); (*); (/)} = scene.ops`. (scene3d-core's `ops`.)"
+vertexIn :? "The type of what a vertex function is given (`pos`, `normal`, `color`, `index`, `model`, `view`, `proj`, `eye`), as a shader struct. (scene3d-core's `vertexIn`.)"
+vertex :? "An item whose vertices are placed by a milang function of its own, run on the GPU (give it before `shaded`). (scene3d-core's `vertex`.)"
+instances :? "An item drawn once for each element of a buffer on the GPU (WebGPU only; on WebGL2 it is drawn once). (scene3d-core's `instances`.)"
+meshOf :? "A mesh of its own: flat lists of positions, normals (`[]` to compute them), colors (`[]` for white) and indices. (scene3d-core's `meshOf`.)"
+box :? "A box mesh, `w` by `h` by `d`, about 0 0 0. (scene3d-core's `box`.)"
+sphere :? "A sphere mesh of radius `r`, of `segs` around and `rings` from pole to pole. (scene3d-core's `sphere`.)"
+torus :? "A torus mesh about the y axis: its radius, its tube's, and the segments around each. (scene3d-core's `torus`.)"
+grid :? "A height-field mesh (terrain): `grid w d n height color`, `n` by `n` squares, `height x z` and `color x y z` at each point. (scene3d-core's `grid`.)"
+kernel :? "A kernel, `kernel ins f`: a milang function run on the GPU for each element of its output, reading buffers (WebGPU only). (scene3d-core's `kernel`.)"
+reduce :? "A kernel reducing: each output element a fold of many values, by a workgroup (WebGPU only). (scene3d-core's `reduce`.)"
+open :? "Open the scene, `open world (id; width; height)`: on a page, a canvas (options `fit`, `parent` and `backend`: see above); a `\"scene.ready\"` message says which backend draws it. (scene3d-core's `open`.)"
+mesh :? "Send a mesh to the scene, by name (a new one with the name replaces it). (scene3d-core's `mesh`.)"
+draw :? "Draw a frame in the scene. (scene3d-core's `draw`.)"
+skip :? "No drawing this frame: the next `\"frame\"` message comes. (scene3d-core's `skip`.)"
+drawing :? "An effect drawing a frame, for loom's `update`. (scene3d-core's `drawing`.)"
+frames :? "From now on, a `\"frame\"` message before each repaint, the next after the program has drawn, as the canvas package's. (scene3d-core's `frames`.)"
+stopFrames :? "No more `\"frame\"` messages. (scene3d-core's `stopFrames`.)"
+pointer :? "From now on, pointer events on the scene as `\"pointer\"` messages, in its units, as the canvas package's. (scene3d-core's `pointer`.)"
+buffer :? "Send a buffer to the GPU, by name: elements of a shader type. (scene3d-core's `buffer`.)"
+run :? "Run a kernel (or one defined, by name) for `n` elements, from buffers into a buffer. (scene3d-core's `run`.)"
+define :? "Keep a kernel on the page's side by name, for runs by name that do not send it again. (scene3d-core's `define`.)"
+read :? "Ask for a buffer's elements: a `\"scene.data\"` message answers. (scene3d-core's `read`.)"
+isData :? "Whether a page message is a buffer's data (kind `\"scene.data\"`). (scene3d-core's `isData`.)"
+isReady :? "Whether a page message says the scene is ready (kind `\"scene.ready\"`: its data `(id; backend; error)`). (scene3d-core's `isReady`.)"
+isFrame :? "Whether a page message is a frame's (kind `\"frame\"`). (scene3d-core's `isFrame`.)"
+isPointer :? "Whether a page message is a pointer's (kind `\"pointer\"`). (scene3d-core's `isPointer`.)"
+sized :? "A kernel run in workgroups of a given size (1 to 256 threads). (scene3d-core's `sized`.)"
+scatter :? "A kernel writing where it says: its function gives `(at; val)`. (scene3d-core's `scatter`.)"
+accumulate :? "A kernel adding up (or min, max, and, or, xor) where it says, atomically, into i32s or u32s. (scene3d-core's `accumulate`.)"
+bin :? "A kernel putting elements in bins (cells), counted. (scene3d-core's `bin`.)"
+scan :? "A kernel of sums so far. (scene3d-core's `scan`.)"
+order :? "A kernel sorting elements by a key. (scene3d-core's `order`.)"
+tiled :? "A kernel over all pairs, staging a buffer in workgroup memory (forces, say). (scene3d-core's `tiled`.)"
+shared :? "A kernel of workgroups with memory of their own, loaded, stepped in rounds, then read. (scene3d-core's `shared`.)"
+clear :? "Make a buffer's elements all zero. (scene3d-core's `clear`.)"
+topology :? "A mesh's indices as triangles (unless given), lines, points or strips. (scene3d-core's `topology`.)"
+attribute :? "A mesh with values of its own for each vertex, by name, for vertex functions. (scene3d-core's `attribute`.)"
+attributes :? "An item whose vertex function reads the mesh's attributes, named and typed (give them before `vertex`). (scene3d-core's `attributes`.)"
+culled :? "An item's triangles facing away (`\"back\"`) or toward (`\"front\"`) the camera not drawn, or all drawn (`\"none\"`, unless given). (scene3d-core's `culled`.)"
+update :? "A kernel updating its output in place, from each element as it is. (scene3d-core's `update`.)"
+separate :? "A kernel of a record, its fields each into a buffer of its own. (scene3d-core's `separate`.)"
+copy :? "Copy a buffer's elements into another. (scene3d-core's `copy`.)"
+append :? "A kernel compacting: the values it keeps packed into its output, counted. (scene3d-core's `append`.)"
+paint :? "A kernel painting each pixel of a texture. (scene3d-core's `paint`.)"
+counted :? "An item drawn as many times as an element of a buffer says (computed on the GPU). (scene3d-core's `counted`.)"
+into :? "A frame drawn into a texture rather than on the screen. (scene3d-core's `into`.)"
+intoAll :? "A frame drawn into one to four textures at once. (scene3d-core's `intoAll`.)"
+depthInto :? "A frame whose depth is drawn into a texture, for shadows. (scene3d-core's `depthInto`.)"
+passes :? "A frame with frames drawn before it, in turn, each into its textures. (scene3d-core's `passes`.)"
+texture :? "Make a texture on the GPU, by name, to draw into and read from. (scene3d-core's `texture`.)"
+image :? "Make a texture of an image, from its pixels. (scene3d-core's `image`.)"
+imageWith :? "Make a texture of an image, with a texture's options. (scene3d-core's `imageWith`.)"
+post :? "An item over all of what a frame draws into, shading each pixel (a pass over the whole screen). (scene3d-core's `post`.)"
 {shader; frame; camera; orthographic; light; defaultLight; lights; sunLight; pointLight; fog; noFog; item; at; turned; scaled; scaled3; colored; coloredA; unlit \
 ; surface; shaded; lit; ops; vertexIn; vertex; instances; meshOf; box; sphere; torus; grid; kernel; reduce \
 ; open; mesh; draw; skip; drawing; frames; stopFrames; pointer; buffer; run; define; read; isData; isReady; isFrame; isPointer \
@@ -29,28 +124,29 @@ _page = import' "scene.h" (())
 ; update; separate; copy; append; paint; counted \
 ; into; intoAll; depthInto; passes; texture; image; imageWith; post} = scene3d
 
--- ── On a page: timing, and blending ─────────────────────────────
---
--- WebGPU encodes runs as they come and submits them together. Where the
--- device has timestamps, each run is timed by its kernel's label:
---
---   termsK = scene.labelled "terms" (scene.kernel ins f)
---   _ = scene.timing world "s" "t"
---   ... (kind = "scene.times"; data = (id; name; times; frames; drawMs; timed))
---
--- times are (label; ms; runs; total; perFrame) since the last timing: ms
--- summed over the runs timed, runs of them, total all the runs (a run goes
--- untimed while the timestamps' readbacks are all busy), perFrame the
--- label's ms a frame (the timed mean, times total over frames); frames
--- the draws; drawMs a draw's ms; timed whether the device has timestamps
--- (Chrome rounds them to 100 us: sums over many runs are fair).
--- A frame <- (blend = "add") (or "subtract") draws each item added to
--- (taken from) what is there, with no depth test: densities seen through
--- (and see scene3d-core's other blends).
+-- ── On a page: timing ────────────────────────────────────────
 
--- | Kernel k, timed under label
+labelled :? "Kernel `k`, timed under `label` (kernels are timed under `\"kernel\"` unless labelled): `termsK = scene.labelled \"terms\" (scene.kernel ins f)`."
 labelled label k = k <- (label = label)
--- | Ask for the runs' times since the last: a "scene.times" message
+timing :? (
+  summary = """
+    Ask for the times of the runs since the last `timing` (WebGPU, where
+    the device has timestamps): a `"scene.times"` message answers, its
+    data `(id; name; times; frames; drawMs; timed)`:
+
+    - `times`: for each label, `(label; ms; runs; total; perFrame)`: `ms`
+      summed over the `runs` timed, `total` all the runs (a run goes
+      untimed while the timestamps' readbacks are all busy), `perFrame`
+      the label's ms a frame (the timed mean, times `total`, over
+      `frames`);
+    - `frames`: the draws; `drawMs`: a draw's ms;
+    - `timed`: whether the device has timestamps.
+
+    Chrome rounds timestamps to 100 µs, so sums over many runs are fair
+    and one run's time is not.
+    """
+  params = (world = "The program's world (sends with `world.page.send`)."; id = "The scene's id."; name = "A name for the answer, given back in its data.")
+)
 timing world id name = world.page.send (kind = "scene.timing"; data = (id = id; name = name))
--- | Whether a message is the runs' times (see timing)
+isTimes :? "Whether a page message is the runs' times (kind `\"scene.times\"`; see `timing`)."
 isTimes msg = msg.kind == "scene.times"

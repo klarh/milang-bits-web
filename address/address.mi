@@ -1,34 +1,54 @@
--- address: the page's address (--target web): its query read, kept, and
--- the address copied
---
---   address = import "address/address.mi"
---   _ = address.read world "start"
---   ... in update: (kind = "address"; data = (name; href; query))
---   n = default 10 (toInt (default "" (address.param msg.data.query "n")))
---   _ = address.setQuery world [(key = "n"; value = toString n)]
---
--- read asks for the address: an "address" message answers, (name; href;
--- query), query the query's parameters in order, each (key; value)
--- (decoded). setQuery makes a list of them the address's query, in place:
--- no reload and no new history entry, so the address is always a link to
--- what the page shows (browsers limit how often an address may change, so
--- set it when what it says changes, not each frame). copy puts the
--- address on the clipboard: an "address.copied" message answers, (name;
--- ok).
+module :? """
+  The page's address (`--target web`): its query read and kept up to date,
+  and the address copied to the clipboard.
+
+  `read` asks for the address; an `"address"` message answers with the
+  page's `href` and its query's parameters, in order, each a record
+  `(key; value)` (decoded). `param` looks one up. `setQuery` makes a list
+  of pairs the address's query in place, with no reload and no new history
+  entry, so the address is always a link to what the page shows. `copy`
+  puts the address on the clipboard.
+
+      address = import "address/address.mi"
+      _ = address.read world "start"
+      -- in update, for (kind = "address"; data = (name; href; query)):
+      n = default 10 (toInt (default "" (address.param msg.data.query "n")))
+      _ = address.setQuery world [(key = "n"; value = toString n)]
+
+  Browsers limit how often an address may change, so set the query when
+  what it says changes, not on each frame.
+  """
 
 _page = import' "address.h" (())
 _l = import "std/list"
 
--- | Ask for the address: an "address" message (name; href; query) answers
+read :? (
+  summary = "Ask for the page's address: an `\"address\"` message answers, its data `(name; href; query)`, `query` the query's `(key; value)` pairs in order, decoded."
+  params = (world = "The program's world (sends with `world.page.send`)."; name = "A name for the answer, given back in its data.")
+)
 read world name = world.page.send (kind = "address.read"; data = (name = name))
--- | Whether a message is the address
+
+isAddress :? "Whether a page message is the answer to `read` (kind `\"address\"`)."
 isAddress msg = msg.kind == "address"
--- | The value of a query's key k (its first), if it has one
+
+param :? (
+  summary = "The value of a query's key: the first pair with that key."
+  params = (query = "A query's pairs, each `(key; value)`, as an `\"address\"` message gives them."; k = "The key.")
+  returns = "`Just` the value, or `Nothing` when no pair has the key."
+)
 param query k = _l.at (map (\p -> p.value) (filter (\p -> p.key == k) query)) 0
--- | Make pairs (key; value) the address's query, in place
+
+setQuery :? (
+  summary = "Make pairs the address's query, in place: no reload and no new history entry (the address is left alone when it is already that)."
+  params = (world = "The program's world (sends with `world.page.send`)."; pairs = "The query, a list of `(key; value)` records, in order (encoded on the page).")
+)
 setQuery world pairs = world.page.send (kind = "address.set"; data = (query = pairs))
--- | Put the address on the clipboard: an "address.copied" message (name;
--- ok) answers
+
+copy :? (
+  summary = "Put the page's address on the clipboard: an `\"address.copied\"` message answers, its data `(name; ok)`, `ok` whether it was copied."
+  params = (world = "The program's world (sends with `world.page.send`)."; name = "A name for the answer, given back in its data.")
+)
 copy world name = world.page.send (kind = "address.copy"; data = (name = name))
--- | Whether a message is a copy's answer
+
+isCopied :? "Whether a page message is the answer to `copy` (kind `\"address.copied\"`)."
 isCopied msg = msg.kind == "address.copied"

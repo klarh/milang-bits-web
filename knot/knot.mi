@@ -1,87 +1,125 @@
--- knot: a page as widgets that finish (--target web), after Concur
---
---   knot = import "knot/knot.mi"
---   greet = knot.andThen (knot.textInput "Your name?") (\name ->
---     knot.andThen (knot.orr [knot.button "hi", knot.button "bye"]) (\b ->
---       knot.text (b + ", " + name)))
---   main world = knot.run world greet
---
--- A widget shows something and, when the user acts, finishes with a value:
--- a button with its label, a text input with what was typed. Widgets tie
--- together: andThen w f goes on as f r once w finishes with r; orr ws
--- shows them all, and the first to finish is the result (the others go);
--- map f w finishes with f r. A program is one widget; recursion makes
--- loops:
---
---   counter n = knot.andThen (knot.orr [knot.text (toString n), knot.button "+", knot.button "-"]) (\b ->
---     counter (if (b == "+") (n + 1) (n - 1)))
---
--- Widgets are values (nothing runs until knot.run runs them, on
--- page.serve: no threads needed). effect f is a widget that finishes at
--- once with f world (a fetch: --threads async or workers). Each widget's
--- events are named by where it is (data-on-EVENT="k.1.0"), so in an orr
--- each goes to its own; the events package brings them.
---
--- knot.run ends the program (status 0) when the widget finishes, the last
--- view left on the page; runWith takes (target; render) as loom does.
+module :? """
+  A page as widgets that finish (`--target web`), after Concur: a widget
+  shows something and, when the user acts, finishes with a value.
+
+  A button finishes with its label, a text input with what was typed.
+  Widgets tie together: `andThen w f` goes on as `f r` once `w` finishes
+  with `r`; `orr ws` shows them all, and the first to finish is the result
+  (the others go); `map f w` finishes with `f r`. A program is one widget,
+  and recursion makes loops:
+
+  ```milang
+  knot = import "knot/knot.mi"
+  greet = knot.andThen (knot.textInput "Your name?") (\name ->
+    knot.andThen (knot.orr [knot.button "hi", knot.button "bye"]) (\b ->
+      knot.text (b + ", " + name)))
+  counter n = knot.andThen (knot.orr [knot.text (toString n), knot.button "+", knot.button "-"]) (\b ->
+    counter (if (b == "+") (n + 1) (n - 1)))
+  main world = knot.run world greet
+  ```
+
+  Widgets are values: nothing runs until `run` runs them, on
+  `world.page.serve`, so no threads are needed. `effect f` is a widget
+  that finishes at once with `f world` (a fetch needs `--threads async`
+  or `workers`). Each widget's events are named by where it is
+  (`data-on-EVENT="k.1.0"`), so in an `orr` each goes to its own; the
+  events package, which this module imports, brings them.
+
+  `run` ends the program (status 0) when the widget finishes, the last
+  view left on the page; `runWith` takes the options `target` and
+  `render`, as loom does.
+
+  The module also gives html's `el`, `raw` and `attr`, and `html.text`,
+  `html.on` and `html.render` as `htmlText`, `onEvent` and `renderHtml`,
+  for the views of widgets of one's own (`leaf`).
+  """
 
 _events = import "../events/events.mi"
 {html} = import "../deps.mi"
+el :? "An HTML element: `el tag attrs children`, its attributes made with `attr` or `onEvent`, its children elements, `htmlText` or `raw`. (html's `el`.)"
+htmlText :? "Text for an element's children, escaped when it is rendered. (`html.text`, renamed.)"
+raw :? "HTML put in as it is, not escaped. (html's `raw`.)"
+attr :? "An attribute, `attr name value` (the value escaped). (html's `attr`.)"
+onEvent :? "The attribute `data-on-EVENT=\"name\"`, `onEvent event name`: the events package's message for that event, named `name` (a widget's path, in a `leaf`). (`html.on`, renamed.)"
+renderHtml :? "An element's HTML, as a string (what a `leaf`'s view gives). (`html.render`, renamed.)"
 {el; htmlText = text; raw; attr; onEvent = on; renderHtml = render} = html
 
--- a widget: Pure value (finished), Effect run (finishes with run world),
--- Leaf view react (view path, html; react path msg: Done value, Next
--- widget, or Stay), Bind w f, Orr ws, Map f w
+Widget :? """
+  A widget (made with the functions below, not usually by hand):
+
+  - `Pure value`: finished already, with `value` (`pure`).
+  - `Effect run`: finishes at once with `run world` (`effect`).
+  - `Leaf view react`: a widget of its own (`leaf`): `view path`, its
+    HTML, and `react path msg`, a `Step`.
+  - `Bind first then`: `first`, then `then` of its value (`andThen`).
+  - `Orr ws`: all of `ws`, the first to finish the result (`orr`).
+  - `Map fn w`: `w`, finishing with `fn` of its value (`map`).
+  """
 Widget = {Pure value; Effect run; Leaf view react; Bind first then; Orr ws; Map fn w}
+Step :? """
+  What a `leaf`'s `react path msg` gives for a message:
+
+  - `Done value`: the widget finishes with `value`.
+  - `Next widget`: the widget becomes `widget`.
+  - `Stay`: nothing changes.
+  """
 Step = {Done value; Next widget; Stay}
--- (a widget settled: finished, or waiting on the user)
+Settled :? "A widget as `run` keeps it: `Finished value` once it has finished, or `Waiting widget` while it waits on the user."
 Settled = {Finished value; Waiting widget}
 
 -- ── Widgets ──────────────────────────────────────────────────────
 
--- | Finished already, with v
+pure :? "A widget finished already, with `v`."
 pure v = Pure v
 
--- | Finishes at once with f world (an effect: a fetch, the time)
+effect :? (
+  summary = "A widget that finishes at once with `f world`: an effect (a fetch, the time), run when the widget is reached."
+  params = (f = "A function of the program's world (a fetch needs `--threads async` or `workers`).")
+)
 effect f = Effect f
 
--- | A widget of its own: view path (its HTML; its events named path),
--- react path msg (Done value, Next widget, or Stay)
+leaf :? (
+  summary = "A widget of its own, from how it looks and how it answers messages."
+  params = (
+    view = "`view path`: its HTML (a string, as `renderHtml` gives), its events named `path` (`onEvent \"click\" path`)."
+    react = "`react path msg`: for each page message, `Done value` (it finishes), `Next widget` (it becomes another) or `Stay` (a `Step`); messages for other widgets come too, so it checks the event's name is `path`."
+  )
+)
 leaf view react = Leaf view react
 
--- | Once w finishes with r: f r
+andThen :? "`w`, and once it finishes with `r`, the widget `f r`."
 andThen w f = Bind w f
 
--- | All of ws; the first to finish is the result
+orr :? "All of the widgets `ws`, shown together (each in a `div`, in a `div` of class `knot-orr`); the first to finish is the result, and the others go."
 orr ws = Orr ws
 
--- | w, finishing with f r for its r
+map :? "`w`, finishing with `f r` when `w` finishes with `r`."
 map f w = Map f w
 
--- | w again and again (never finishes)
+forever :? "`w` again and again: it never finishes."
 forever w = Bind w (\_ -> forever w)
 
 -- (a message for this widget: an event named path)
 _for path msg = msg.kind == "event" && msg.data.name == path
 
--- | Text (escaped); never finishes
+text :? "Text (escaped); it never finishes."
 text s = Leaf (\path -> renderHtml (htmlText s)) (\path msg -> Stay)
 
--- | HTML as it is; never finishes
+markup :? "HTML, as it is; it never finishes."
 markup s = Leaf (\path -> s) (\path msg -> Stay)
 
--- | A button: finishes with its label when clicked
+button :? "A button showing `label`: it finishes with `label` when clicked."
 button label = Leaf (\path -> renderHtml (el "button" [onEvent "click" path] [htmlText label])) (_buttonReact label)
 _buttonReact label path msg = if (_for path msg) (Done label) Stay
 
--- | A text input with a prompt: finishes with what was typed, on Enter or OK
+textInput :? "A text input after the text `prompt`, with an OK button: it finishes with what was typed, on Enter or OK."
 textInput prompt = Leaf (_textInputView prompt) _textInputReact
 _textInputView prompt path = renderHtml (el "form" [onEvent "submit" path] [
   el "label" [] [htmlText (prompt + " "), el "input" [attr "name" "v", attr "id" path] []],
   el "button" [] [htmlText "OK"]])
 _textInputReact path msg = if (_for path msg) (Done (default "" (getField msg.data.form "v"))) Stay
 
--- | A checkbox: finishes with True or False when changed
+checkbox :? "A checkbox, with `label` after it: it finishes with `True` (checked) or `False` when changed."
 checkbox label = Leaf (_checkboxView label) _checkboxReact
 _checkboxView label path = renderHtml (el "label" [] [
   el "input" [attr "type" "checkbox", onEvent "change" path] [], htmlText (" " + label)])
@@ -152,12 +190,22 @@ _show opts world s = s ->
     widget
   Finished = world.process.exit 0
 
--- | Run the widget (in the element "app"): the program ends when it finishes
+run :? (
+  summary = "Run a widget in the element `\"app\"`: its view is shown, and each page message goes to it; when it finishes the program ends (status 0), its last view left on the page."
+  params = (world = "The program's world: `world.page`, `world.process.exit` (and what effects use)."; w = "The widget.")
+  returns = "What `world.page.serve` gives."
+)
 run world w = runWith world (target = "app") w
 
--- | Run the widget with options: target, the element's id; render world
--- (id; html), how the view gets to the page (world.page.set, or
--- idiomorph.morph)
+runWith :? (
+  summary = "As `run`, with options."
+  params = (
+    world = "The program's world."
+    opts = "`target`, the id of the element the view goes in (`\"app\"` unless given), and `render`, how the view gets to the page: a function `render world (id; html)` (`world.page.set` unless given; `idiomorph.morph` keeps inputs' focus and value)."
+    w = "The widget."
+  )
+  returns = "What `world.page.serve` gives."
+)
 runWith world opts w =
   start = _show opts world (_settle world w)
   world.page.serve (state = start; step = _step opts)
